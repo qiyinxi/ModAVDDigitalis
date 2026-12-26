@@ -56,7 +56,7 @@ index 227aebe63d877246ab9ffff1b1a7b8eeea6413e6..fe485bd57a579210c6112e12e0c55489
    [[nodiscard]] uint32_t GetCheckableRegs(GuestAddr pc) const;
    // Notes the registers that these checks leave.
 diff --git a/cpu_emulation/heavy_optimizer/arm64/address_bounds_tests.cc b/cpu_emulation/heavy_optimizer/arm64/address_bounds_tests.cc
-index 8e8caee6b586c1ef8d76c9744ad2f8475454ca8a..aa758c523d50fd4874b7e120695aaba3ad0dd729 100644
+index 8e8caee6b586c1ef8d76c9744ad2f8475454ca8a..e19993ff41299f1226d05d163f638cf9fff21216 100644
 --- a/cpu_emulation/heavy_optimizer/arm64/address_bounds_tests.cc
 +++ b/cpu_emulation/heavy_optimizer/arm64/address_bounds_tests.cc
 @@ -22,6 +22,7 @@
@@ -140,7 +140,17 @@ index 8e8caee6b586c1ef8d76c9744ad2f8475454ca8a..aa758c523d50fd4874b7e120695aaba3
      TranslationCache::GetInstance()->InvalidateGuestRange(start, end + 4);
      ScopedExecRegion exec(&machine_code);
  
-@@ -354,6 +403,7 @@ class Arm64HeavyTagCheckFuzz : public Arm64AddressBoundsTest {
+@@ -329,6 +378,9 @@ class Arm64HeavyTagCheckFuzz : public Arm64AddressBoundsTest {
+     for (uint32_t reg = 0; reg < std::size(seed_state.cpu.x); reg++) {
+       seed_state.cpu.x[reg] = reg < kNumPointers ? RandomPointer() : Rnd() % 16;
+     }
++    for (auto& v : seed_state.cpu.v) {
++      v = static_cast<__uint128_t>(Rnd64()) << 64 | Rnd64();
++    }
+     seed_state.cpu.x[kOuterCounter] = 1 + Rnd() % 3;
+     seed_state.cpu.insn_addr = start;
+ 
+@@ -354,6 +406,7 @@ class Arm64HeavyTagCheckFuzz : public Arm64AddressBoundsTest {
  
    std::vector<uint64_t> memory_ = std::vector<uint64_t>(kNumSlots);
    ThreadState state_{};
@@ -148,7 +158,7 @@ index 8e8caee6b586c1ef8d76c9744ad2f8475454ca8a..aa758c523d50fd4874b7e120695aaba3
    // One pointer in this many has a tag.
    uint32_t num_tagged_ = 1;
  };
-@@ -370,6 +420,69 @@ TEST_F(Arm64HeavyTagCheckFuzz, SameResultAsInterpreter) {
+@@ -370,6 +423,132 @@ TEST_F(Arm64HeavyTagCheckFuzz, SameResultAsInterpreter) {
    EXPECT_GT(num_passed, 1000);
  }
  
@@ -165,6 +175,60 @@ index 8e8caee6b586c1ef8d76c9744ad2f8475454ca8a..aa758c523d50fd4874b7e120695aaba3
 +           kHasRun[i % 5 == 0]);
 +  }
 +  EXPECT_GT(num_skipped_insns_, 10000u);
++}
++
++// SHA256H2 needs the state that SHA256H overwrites, and looks for a copy in the instructions
++// before. Those that are not part of the region have not run.
++TEST_F(Arm64HeavyTagCheckFuzz, NoVectorMoveInSkippedInsns) {
++  const std::vector<uint32_t> code{
++      0xb5000080,  // cbnz x0, 16
++      0xd503201f,  // nop
++      0x14000005,  // b 20
++      0x4ea01c02,  // mov v2.16b, v0.16b  (skipped)
++      0x5e034020,  // sha256h q0, q1, v3.4s
++      0x5e035041,  // sha256h2 q1, q2, v3.4s
++      0xd503201f,  // nop
++      0xd503201f,  // nop
++  };
++  num_tagged_ = 1 << 20;
++  for (int i = 0; i < 20; i++) {
++    RunOne(code, NoFailedTagChecks, [](GuestAddr) { return true; });
++  }
++  EXPECT_EQ(num_skipped_insns_, 20u);
++}
++
++// A loop through such a part ends for a signal.
++TEST(Arm64HeavySkippedInsnsTest, LoopChecksSignals) {
++  static const uint32_t code[] = {
++      0xb5000061,  // cbnz x1, 12
++      0x14000004,  // b 16
++      0,           // (skipped)
++      0xd1000421,  // sub x1, x1, 1
++      0x17fffffc,  // b -16
++  };
++  const GuestAddr start = ToGuestAddr(code);
++  const GuestAddr end = start + sizeof(code);
++  MachineCode machine_code;
++  bool has_backedge = false;
++  auto [stop, success, num_insns] =
++      HeavyOptimizeRegion(start,
++                          &machine_code,
++                          {.end_pc = end, .has_run = [](GuestAddr) { return true; }},
++                          &has_backedge);
++  ASSERT_TRUE(success);
++  ASSERT_TRUE(has_backedge);
++  ASSERT_EQ(num_insns, 4u);
++  ScopedExecRegion exec(&machine_code);
++  for (bool is_pending : {false, true}) {
++    ThreadState state{};
++    state.cpu.insn_addr = start;
++    state.cpu.x[1] = 3;
++    state.pending_signals_status.store(is_pending ? kPendingSignalsPresent
++                                                  : kPendingSignalsEnabled);
++    TestingRunGeneratedCode(&state, exec.get(), end);
++    EXPECT_EQ(state.cpu.insn_addr, is_pending ? start : end);
++    EXPECT_EQ(state.cpu.x[1], is_pending ? 2u : 0u);
++  }
 +}
 +
 +// A region goes on at the next target of its branches, behind instructions that are not part of it.
@@ -194,6 +258,15 @@ index 8e8caee6b586c1ef8d76c9744ad2f8475454ca8a..aa758c523d50fd4874b7e120695aaba3
 +  // An instruction that cannot be translated there does not cost the first part.
 +  code[4] = kUdf;
 +  EXPECT_EQ(optimize([](GuestAddr) { return true; }), first_part);
++  // Nor does one that asks for a longer region.
++  code[4] = 0x1f020c20;  // fmadd s0, s1, s2, s3
++  MachineCode machine_code;
++  auto result = HeavyOptimizeRegion(start,
++                                    &machine_code,
++                                    {.end_pc = start + sizeof(code),
++                                     .min_number_of_instructions_with_fma_single = 20,
++                                     .has_run = [](GuestAddr) { return true; }});
++  EXPECT_EQ(result, first_part);
 +}
 +
 +// Neither end_pc nor the largest size is exceeded.
@@ -283,10 +356,18 @@ index 1201cb66b8b509be0b13edcdb614d9f909424ef1..ebc12954d090c8e097040da155e7db0d
    // IR positions of all guest instructions of the current region, from
    // start_pc_. A jump to an instruction without a basic block exits the region.
 diff --git a/cpu_emulation/heavy_optimizer/arm64/heavy_optimize_region.cc b/cpu_emulation/heavy_optimizer/arm64/heavy_optimize_region.cc
-index 3f391fa9b9ddc5c62b83591e1b9b56300d19dbe4..363c87296079a4d3efb45428e3e5d77c4404197b 100644
+index 3f391fa9b9ddc5c62b83591e1b9b56300d19dbe4..174b50bebec8ef189371a066be31575576e265b1 100644
 --- a/cpu_emulation/heavy_optimizer/arm64/heavy_optimize_region.cc
 +++ b/cpu_emulation/heavy_optimizer/arm64/heavy_optimize_region.cc
-@@ -45,14 +45,19 @@ bool IsFmaSingle(uint32_t insn) {
+@@ -21,6 +21,7 @@
+ #include <cstdint>
+ #include <optional>
+ #include <tuple>
++#include <utility>
+ 
+ #include "berberis/assembler/machine_code.h"
+ #include "berberis/backend/x86_64/code_gen.h"
+@@ -45,14 +46,19 @@ bool IsFmaSingle(uint32_t insn) {
           (insn & 0xafc0'b400) == 0x0f80'1000;    // FMLA/FMLS by element, vector and scalar
  }
  
@@ -309,7 +390,7 @@ index 3f391fa9b9ddc5c62b83591e1b9b56300d19dbe4..363c87296079a4d3efb45428e3e5d77c
    Arena arena;
    x86_64::MachineIR machine_ir(&arena);
    HeavyOptimizerFrontend frontend(&machine_ir, pc, params, loop_heads);
-@@ -61,8 +66,11 @@ std::optional<std::tuple<GuestAddr, bool, size_t>> OptimizeRegion(
+@@ -61,8 +67,11 @@ std::optional<std::tuple<GuestAddr, bool, size_t>> OptimizeRegion(
    size_t number_of_instructions = 0;
    bool has_fma_single = false;
  
@@ -322,35 +403,62 @@ index 3f391fa9b9ddc5c62b83591e1b9b56300d19dbe4..363c87296079a4d3efb45428e3e5d77c
      frontend.StartInsn();
      const void* insn = frontend.GetInsnPtr(frontend.GetInsnAddr());
      auto size = decoder.Decode(static_cast<const uint16_t*>(insn));
-@@ -75,6 +83,12 @@ std::optional<std::tuple<GuestAddr, bool, size_t>> OptimizeRegion(
+@@ -75,18 +84,25 @@ std::optional<std::tuple<GuestAddr, bool, size_t>> OptimizeRegion(
      number_of_instructions++;
    }
  
-+  if (!frontend.success() && frontend.has_skipped_insns()) {
-+    // The region would have been fine without them.
+-  if (!frontend.address_bounds_hold()) {
+-    return std::nullopt;
+-  }
+-
+-  auto stop_pc = frontend.GetInsnAddr();
+   size_t min_number_of_instructions = params.min_number_of_instructions;
+   if (has_fma_single) {
+     min_number_of_instructions = std::max(min_number_of_instructions,
+                                           params.min_number_of_instructions_with_fma_single);
+   }
+-  if ((frontend.success() || has_fma_single) &&
+-      number_of_instructions < min_number_of_instructions) {
++  const bool is_too_short = (frontend.success() || has_fma_single) &&
++                            number_of_instructions < min_number_of_instructions;
++  if ((!frontend.success() || is_too_short) && frontend.has_skipped_insns()) {
++    // The first part of the region may be fine.
 +    *may_skip_insns = false;
 +    *loop_heads = {};
 +    return std::nullopt;
 +  }
-   if (!frontend.address_bounds_hold()) {
-     return std::nullopt;
-   }
-@@ -128,14 +142,21 @@ std::tuple<GuestAddr, bool, size_t> HeavyOptimizeRegion(GuestAddr pc,
++  if (!frontend.address_bounds_hold()) {
++    return std::nullopt;
++  }
++
++  auto stop_pc = frontend.GetInsnAddr();
++  if (is_too_short) {
+     if (out_has_in_region_backedge) {
+       *out_has_in_region_backedge = false;
+     }
+@@ -127,15 +143,23 @@ std::tuple<GuestAddr, bool, size_t> HeavyOptimizeRegion(GuestAddr pc,
+                                                         const HeavyOptimizeParams& params,
                                                          bool* out_has_in_region_backedge) {
    constexpr int kMaxTranslations = 5;
-   AddressBounds::LoopHeads loop_heads;
-+  bool may_skip_insns = params.has_run != nullptr;
-   while (loop_heads.num_translations < kMaxTranslations) {
+-  AddressBounds::LoopHeads loop_heads;
+-  while (loop_heads.num_translations < kMaxTranslations) {
 -    auto result = OptimizeRegion(pc, machine_code, params, out_has_in_region_backedge, &loop_heads);
-+    auto result = OptimizeRegion(
-+        pc, machine_code, params, out_has_in_region_backedge, &loop_heads, &may_skip_insns);
-     if (result) {
-       return *result;
+-    if (result) {
+-      return *result;
++  bool may_skip_insns = params.has_run != nullptr;
++  do {
++    AddressBounds::LoopHeads loop_heads;
++    while (loop_heads.num_translations < kMaxTranslations) {
++      auto result = OptimizeRegion(
++          pc, machine_code, params, out_has_in_region_backedge, &loop_heads, &may_skip_insns);
++      if (result) {
++        return *result;
++      }
      }
-   }
+-  }
 -  return *OptimizeRegion(
 -      pc, machine_code, params, out_has_in_region_backedge, /*loop_heads=*/nullptr);
-+  may_skip_insns = false;
++  } while (std::exchange(may_skip_insns, false));
 +  return *OptimizeRegion(pc,
 +                         machine_code,
 +                         params,
@@ -375,8 +483,117 @@ index c3d3a8b4b560f9bd62c23a83e1f9325bdddf885e..38152996750e3da8488352cd40bcd5b2
  };
  
  // A failed check leaves the region before the instruction at pc, for the
+diff --git a/runtime/arm64/execute_guest_test.cc b/runtime/arm64/execute_guest_test.cc
+index 49ec9df0ef8e6c5dad8025d92abf101256450996..67ab53bcba008d24ee038c5172e753ed9f525ae2 100644
+--- a/runtime/arm64/execute_guest_test.cc
++++ b/runtime/arm64/execute_guest_test.cc
+@@ -24,6 +24,7 @@
+ #include <sys/wait.h>
+ #include <unistd.h>
+ 
++#include <algorithm>
+ #include <array>
+ #include <atomic>
+ #include <bit>
+@@ -752,6 +753,96 @@ TEST(Arm64ExecuteGuest, GearUpLongRegion) {
+   shadow->ClearExecutable(ToGuestAddr(kCallFunctions), sizeof(kCallFunctions));
+ }
+ 
++// A function whose hot part and other part have unrelated code in between, which is not translated.
++class Arm64ExecuteGuestSkippedInsns : public ::testing::Test {
++ protected:
++  void SetUp() override {
++    InitBerberis();
++    const uint32_t insns[] = {
++        0xb4000082,  // cbz x2, 16
++        0x91000421,  // add x1, x1, #1
++        0xd65f03c0,  // ret
++        0x00000000,  // udf
++        0x91000821,  // other: add x1, x1, #2
++        0xd65f03c0,  // ret
++        0xd503201f,  // nop
++        0xd503201f,  // nop
++    };
++    std::copy(std::begin(insns), std::end(insns), code_);
++    auto* shadow = GuestMapShadow::GetInstance();
++    shadow->SetExecutable(ToGuestAddr(kCallFunctions), sizeof(kCallFunctions));
++    shadow->SetExecutable(ToGuestAddr(code_), sizeof(code_));
++  }
++  void TearDown() override {
++    OptimizerThread::GetInstance()->WaitUntilIdleForTesting();
++    InvalidateGuestRange(ToGuestAddr(code_), ToGuestAddr(std::end(code_)));
++    auto* shadow = GuestMapShadow::GetInstance();
++    shadow->ClearExecutable(ToGuestAddr(code_), sizeof(code_));
++    shadow->ClearExecutable(ToGuestAddr(kCallFunctions), sizeof(kCallFunctions));
++  }
++  // Returns what the function adds to x1.
++  uint64_t Call(uint64_t loops, bool is_hot_part) {
++    auto& cpu_state = GetCurrentGuestThread()->state()->cpu;
++    cpu_state.x[0] = loops;
++    cpu_state.x[1] = 0;
++    cpu_state.x[2] = is_hot_part;
++    cpu_state.x[9] = ToGuestAddr(code_);
++    cpu_state.x[10] = 1;
++    RunToLastInsn(kCallFunctions, sizeof(kCallFunctions));
++    EXPECT_EQ(cpu_state.x[1] % loops, 0u);
++    return cpu_state.x[1] / loops;
++  }
++  // Returns the size of the optimized region.
++  uint32_t GearUp() {
++    EXPECT_EQ(Call(3 * config::kGearSwitchThreshold, true), 1u);
++    OptimizerThread::GetInstance()->WaitUntilIdleForTesting();
++    auto* entry =
++        TranslationCache::GetInstance()->LookupGuestCodeEntryUnsafeForTesting(ToGuestAddr(code_));
++    EXPECT_TRUE(entry && entry->kind == GuestCodeEntry::Kind::kHeavyOptimized);
++    return entry ? entry->guest_size : 0;
++  }
++  void Change(size_t index, uint32_t insn) {
++    code_[index] = insn;
++    InvalidateGuestRange(ToGuestAddr(&code_[index]), ToGuestAddr(&code_[index + 1]));
++  }
++
++  alignas(64) static inline uint32_t code_[8];
++};
++
++TEST_F(Arm64ExecuteGuestSkippedInsns, RunsNewCode) {
++  EXPECT_EQ(Call(10, false), 2u);
++  EXPECT_EQ(GearUp(), 24u);
++  EXPECT_EQ(Call(10, false), 2u);
++  Change(4, 0x91000c21);  // add x1, x1, #3
++  EXPECT_EQ(Call(10, false), 3u);
++  EXPECT_EQ(Call(10, true), 1u);
++  EXPECT_EQ(GearUp(), 24u);
++  EXPECT_EQ(Call(10, false), 3u);
++  // Now in between.
++  Change(3, 0x91001021);  // add x1, x1, #4
++  Change(0, 0xb4000062);  // cbz x2, 12
++  EXPECT_EQ(Call(10, false), 7u);
++  EXPECT_EQ(Call(10, true), 1u);
++}
++
++TEST_F(Arm64ExecuteGuestSkippedInsns, OnlyCodeThatHasRun) {
++  EXPECT_EQ(GearUp(), 12u);
++  EXPECT_EQ(Call(10, false), 2u);
++}
++
++// What runs at the address of a wrapped function is not its guest code.
++TEST_F(Arm64ExecuteGuestSkippedInsns, NoWrappedFunction) {
++  auto* cache = TranslationCache::GetInstance();
++  const GuestAddr other = ToGuestAddr(&code_[4]);
++  for (bool is_host_func : {false, true}) {
++    auto* entry = cache->AddAndLockForWrapping(other);
++    ASSERT_NE(entry, nullptr);
++    cache->SetWrappedAndUnlock(other, entry, is_host_func, {kEntryInterpret, 0});
++    EXPECT_EQ(GearUp(), 12u);
++    InvalidateGuestRange(ToGuestAddr(code_), ToGuestAddr(std::end(code_)));
++  }
++}
++
+ // The thread holds no lock while the guest forks.
+ TEST(Arm64ExecuteGuest, ForkPausesOptimizerThread) {
+   static std::mutex mutex;
 diff --git a/runtime/arm64/translator_x86_64.cc b/runtime/arm64/translator_x86_64.cc
-index 1b95ee197cdb2d8d8559b2b65d56071c7d1d96ec..5e8c90bc4942a4aedb28b66c6d6608cc1ebb0a96 100644
+index 1b95ee197cdb2d8d8559b2b65d56071c7d1d96ec..bc52fd2ab69b1b5412cd1ed64b91251ab27142ad 100644
 --- a/runtime/arm64/translator_x86_64.cc
 +++ b/runtime/arm64/translator_x86_64.cc
 @@ -120,6 +120,10 @@ uint32_t GetFailedTagChecks(GuestAddr pc) {
@@ -384,7 +601,7 @@ index 1b95ee197cdb2d8d8559b2b65d56071c7d1d96ec..5e8c90bc4942a4aedb28b66c6d6608cc
  }
  
 +bool HasRun(GuestAddr pc) {
-+  return TranslationCache::GetInstance()->PeekHostCode(pc) != kEntryNotTranslated;
++  return TranslationCache::GetInstance()->IsTranslated(pc);
 +}
 +
  // Has the regions with this check translated again, without it.
@@ -400,3 +617,42 @@ index 1b95ee197cdb2d8d8559b2b65d56071c7d1d96ec..5e8c90bc4942a4aedb28b66c6d6608cc
                            &has_in_region_backedge);
    // When the heavy frontend bails partway through, the prefix it did translate is
    // still a valid region ending in an exit to the bailing PC. Install that prefix
+diff --git a/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h b/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
+index b37f110b93ba649c4531ac146682d45d24d63f7f..c01bc1796d1067dbc3aa766224430cf7513dceac 100644
+--- a/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
++++ b/runtime_primitives/include/berberis/runtime_primitives/translation_cache.h
+@@ -236,6 +236,10 @@ class TranslationCache {
+ 
+   [[nodiscard]] bool IsHostFunctionWrapped(GuestAddr pc) const;
+ 
++  // Whether the guest code at pc has been translated. A wrapped function has not: its guest code is
++  // not what runs there.
++  [[nodiscard]] bool IsTranslated(GuestAddr pc) const;
++
+   // TODO(b/232598137): flawed, used only in profiler - replace or remove!
+   [[nodiscard]] GuestCodeEntry* ProfilerLookupGuestCodeEntryByGuestPC(GuestAddr pc);
+ 
+diff --git a/runtime_primitives/translation_cache.cc b/runtime_primitives/translation_cache.cc
+index fbaa31eba6f26af99ff99ede4ce11a6fd419017a..6536489d43576c8abf38b362456d2802f8756f52 100644
+--- a/runtime_primitives/translation_cache.cc
++++ b/runtime_primitives/translation_cache.cc
+@@ -302,6 +302,19 @@ bool TranslationCache::IsHostFunctionWrapped(GuestAddr pc) const {
+   return false;
+ }
+ 
++bool TranslationCache::IsTranslated(GuestAddr pc) const {
++  if (PeekHostCode(pc) == kEntryNotTranslated) {
++    return false;
++  }
++  const Shard& shard = GetShard(pc);
++  std::lock_guard lock(shard.mutex);
++  auto* entry = shard.LookupGuestCodeEntryUnsafe(pc);
++  return entry && (entry->kind == GuestCodeEntry::Kind::kLiteTranslated ||
++                   entry->kind == GuestCodeEntry::Kind::kHeavyOptimized ||
++                   entry->kind == GuestCodeEntry::Kind::kGearingUp ||
++                   entry->kind == GuestCodeEntry::Kind::kGearUpCancelled);
++}
++
+ // Guest instructions are aligned, but host functions wrapped at their own
+ // address need not be. Such a function shares its slot in address_map_ with all
+ // addresses that only differ in the unused low bits, and maybe with another
