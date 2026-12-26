@@ -86,6 +86,7 @@ The lite translator translates quickly and is used first. The optimizing transla
 | [`0044-code-in-execution-order`](0044-code-in-execution-order.patch) | 后台线程按执行顺序优化代码，依次运行的代码也依次存放，每帧醒来跑一次的线程不再变慢；翻译 10 秒后还在运行的代码，跑满 1024 次就优化。大批代码同时要优化时，应用线程不再停顿。 | The background thread optimizes code in the order it runs, so code that runs one after the other is stored that way, and threads that wake up once per frame are no longer slower. Code that still runs 10 seconds after its translation is optimized after 1024 runs. The app's threads no longer pause when a lot of code gets hot at once. |
 | [`0048-adaptive-polymorphic-blr`](0048-adaptive-polymorphic-blr.patch) | `BLR` 反复调用两个不同目标时，优化翻译器为这两个目标生成快速跳转。 | When a `BLR` repeatedly calls two distinct targets, the optimizing translator emits fast branches for both. |
 | [`0049-runtime-diagnostics`](0049-runtime-diagnostics.patch) | 用 `runtime-diagnostics` 打开 `JIT break`、客体库加载和解释器采样日志。 | The `runtime-diagnostics` flag enables `JIT break`, guest library loading and interpreter sample logs. |
+| [`0066-longer-hot-regions`](0066-longer-hot-regions.patch) | 优化翻译器翻到一段代码的末尾时，接着翻译附近跑过的跳转目标，一次多跑几条指令再换下一段。 | At the end of a piece of code, the optimizing translator goes on at nearby jump targets that have run, so more instructions run before it hands over to the next piece. |
 
 ## 更换代码和系统接口 / Replaced code and system interfaces
 
