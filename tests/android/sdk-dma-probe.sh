@@ -93,6 +93,9 @@ until [[ "$(a shell getprop sys.boot_completed 2>/dev/null | tr -d '\r' || true)
   sleep 2
 done
 ident >"$out/identity-start.txt" || true
+capture properties-start.txt shell getprop
+capture system-server-start-count.txt shell getprop sys.system_server.start_count
+cat "$out/system-server-start-count.txt"
 capture crash-start.txt logcat -b crash -d
 capture surfaceflinger-start.txt shell dumpsys SurfaceFlinger || true
 actions_failed=0
@@ -113,6 +116,11 @@ for round in 1 2 3; do
 done
 sleep 60
 ident >"$out/identity-end.txt" || true
+capture properties-end.txt shell getprop
+capture system-server-end-count.txt shell getprop sys.system_server.start_count
+cat "$out/system-server-end-count.txt"
+test "$(tr -d '\r\n' <"$out/system-server-start-count.txt")" = 1
+test "$(tr -d '\r\n' <"$out/system-server-end-count.txt")" = 1
 capture crash-end.txt logcat -b crash -d
 capture events-end.txt logcat -b events -d || true
 capture surfaceflinger-end.txt shell dumpsys SurfaceFlinger || true

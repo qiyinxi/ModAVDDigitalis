@@ -1,7 +1,7 @@
-name: Temporary SDK DMA configuration probe
+name: Temporary SDK system server count probe
 on:
   push:
-    branches: [test/android-sdk-dma-probe-1]
+    branches: [test/android-system-server-count-probe]
 permissions: {}
 jobs:
   probe:
@@ -13,8 +13,8 @@ jobs:
       fail-fast: false
       max-parallel: 2
       matrix:
-        config: [control, a, b, c]
-        gpu: [software, swiftshader_indirect]
+        config: [a]
+        gpu: [software]
     env:
       CONFIG: ${{ matrix.config }}
       GPU: ${{ matrix.gpu }}
