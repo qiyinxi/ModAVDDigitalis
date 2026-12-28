@@ -1,0 +1,32 @@
+name: Temporary SDK DMA configuration probe
+on:
+  push:
+    branches: [test/android-sdk-dma-probe-1]
+permissions: {}
+jobs:
+  probe:
+    name: "${{ matrix.config }} / ${{ matrix.gpu }}"
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions: {contents: read}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        config: [control, a, b, c]
+        gpu: [software, swiftshader_indirect]
+    env:
+      CONFIG: ${{ matrix.config }}
+      GPU: ${{ matrix.gpu }}
+      ANDROID_SERIAL: emulator-5560
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {persist-credentials: false}
+      - name: Probe stock SDK without building Digitalis
+        run: bash tests/android/sdk-dma-probe.sh
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: sdk-dma-${{ matrix.config }}-${{ matrix.gpu }}
+          path: ${{ runner.temp }}/sdk-dma/
+          if-no-files-found: error
