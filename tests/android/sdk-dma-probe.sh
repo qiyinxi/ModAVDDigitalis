@@ -11,6 +11,8 @@ sudo setfacl -m "u:$(id -un):rw" /dev/kvm
 sdkmanager --list >"$out/sdk-list.txt"
 sdkmanager --install platform-tools emulator "$image"
 sdkmanager --list_installed >"$out/sdk-installed.txt"
+sudo apt-get update -qq
+sudo apt-get install -y --no-install-recommends libpulse0
 emulator -version >"$out/emulator-version.txt" 2>&1
 cp "$ANDROID_HOME/system-images/android-37.0/google_apis/x86_64/package.xml" "$out/image-package.xml"
 export ANDROID_USER_HOME="$RUNNER_TEMP/sdk-home"
