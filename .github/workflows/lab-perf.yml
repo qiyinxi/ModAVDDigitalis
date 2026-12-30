@@ -1,0 +1,144 @@
+# Lab branch only. Never merge this file.
+name: Lab performance
+
+on:
+  push:
+    branches: [lab/perf-20261230]
+
+permissions:
+  contents: read
+
+env:
+  GIT_HTTP_LOW_SPEED_LIMIT: '1000'
+  GIT_HTTP_LOW_SPEED_TIME: '120'
+
+jobs:
+  build:
+    name: Build ${{ matrix.name }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    # The Android programs are not needed for the measurements below.
+    continue-on-error: ${{ matrix.name == 'mix' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The two Android benchmark programs only need the two Bionic libc.so.
+          - {name: mix, mode: libc, commit: 2194e82359f315da96c9ae0ee6c9d99d27b65c5e}
+          - {name: old79, mode: host, commit: e62e7b0fdca2552cf676db9c523432937d582f78}
+          - {name: base, mode: host, commit: 8cdeb44bedbfb66d344e9184451f7d2989d61f67}
+          - {name: p100, mode: host, commit: 2194e82359f315da96c9ae0ee6c9d99d27b65c5e}
+          - {name: p102, mode: host, commit: ed8a8c939bfa659f438e07b420d58700fd9467c3}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {path: lab, persist-credentials: false}
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: ModAVD/ModAVDDigitalis
+          ref: ${{ matrix.commit }}
+          path: product
+          persist-credentials: false
+      - name: Use the same benchmark file in every version and record the difference
+        env: {COMMIT: '${{ matrix.commit }}', NAME: '${{ matrix.name }}'}
+        run: |
+          set -euo pipefail
+          test "$(git -C product rev-parse HEAD)" = "$COMMIT"
+          file=src/binary_translation/cpu_emulation/lite_translator/arm64_to_x86_64/lite_translate_region_bench.cc
+          cp "lab/$file" "product/$file"
+          { echo "$NAME $COMMIT"; git -C product status --short; } | tee "$RUNNER_TEMP/SOURCE.txt"
+      - name: Fetch the pinned packaging tools
+        run: |
+          set -euo pipefail
+          eval "$(python3 -I -B product/scripts/component.py env)"
+          git init -q "$RUNNER_TEMP/packaging"
+          bash lab/.github/retry-download.sh git -C "$RUNNER_TEMP/packaging" fetch -q --depth 1 "$packaging_url" "$packaging"
+          git -C "$RUNNER_TEMP/packaging" checkout -q --detach "$packaging"
+      - name: Free disk space and install tools
+        run: |
+          set -euo pipefail
+          "$RUNNER_TEMP/packaging/scripts/free-runner-disk.sh" modavd-digitalis
+          bash lab/.github/retry-download.sh sudo apt-get update -qq
+          bash lab/.github/retry-download.sh sudo apt-get install -y -qq --no-install-recommends binutils e2fsprogs erofs-utils jq
+      - name: Build
+        env: {MODE: '${{ matrix.mode }}'}
+        run: bash lab/bench/lab/build.sh product "$MODE"
+      - name: Build the Android benchmark programs
+        if: matrix.mode == 'libc'
+        run: |
+          set -euo pipefail
+          bash product/bench/workloads/build-android.sh "$DIGITALIS_WORK/aosp" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out"
+          readelf -hld mix-aarch64 mix-x86_64
+          sha256sum mix-aarch64 mix-x86_64 | tee SHA256SUMS
+      - name: Pack the host programs and run the benchmark once
+        if: matrix.mode == 'host'
+        run: |
+          set -euo pipefail
+          python3 -I lab/bench/lab/pack.py "$DIGITALIS_WORK/aosp" "$RUNNER_TEMP/out"
+          cd "$RUNNER_TEMP/out/bin"
+          export LD_LIBRARY_PATH="$RUNNER_TEMP/out/lib64"
+          ldd berberis_program_runner_arm64 berberis_arm64_host_tests
+          ./berberis_arm64_host_tests --gtest_color=no --gtest_filter=DigitalisBench.FpSlowPaths
+      - name: Keep modes and links in one archive
+        run: |
+          cp "$RUNNER_TEMP/SOURCE.txt" "$RUNNER_TEMP/out/"
+          tar -czf "$RUNNER_TEMP/${{ matrix.name }}.tar.gz" -C "$RUNNER_TEMP/out" .
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-${{ matrix.name }}
+          path: ${{ runner.temp }}/${{ matrix.name }}.tar.gz
+          retention-days: 14
+          if-no-files-found: error
+
+  measure:
+    name: Measure ${{ matrix.machine }}
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {pattern: build-*, merge-multiple: true, path: archives}
+      - name: Unpack the builds and compile cpu.c on this machine
+        run: |
+          set -euo pipefail
+          for name in old79 base p100 p102; do
+            mkdir -p "builds/$name"
+            tar -xzf "archives/$name.tar.gz" -C "builds/$name"
+            (cd "builds/$name" && sha256sum --quiet -c SHA256SUMS && cat SOURCE.txt)
+          done
+          mkdir zig
+          bash .github/retry-download.sh curl -fsSL -o zig.tar.xz https://ziglang.org/download/0.13.0/zig-linux-x86_64-0.13.0.tar.xz
+          echo 'd45312e61ebcc48032b77bc4cf7fd6915c11fa16e4aad116b66c9468211230ea  zig.tar.xz' | sha256sum -c
+          tar -xJf zig.tar.xz -C zig --strip-components=1
+          mkdir work
+          ZIG="$PWD/zig/zig" bash bench/workloads/build.sh "$PWD/work"
+          mkdir result
+          {
+            uname -a; lscpu; lscpu -e; nproc; free -m
+            sha256sum builds/*/bin/* builds/*/lib64/libberberis_arm64.so work/workloads/cpu-*
+            cat builds/*/SOURCE.txt
+          } | tee result/machine.txt
+      - name: Six CPU workloads
+        id: cpu
+        run: python3 -I bench/lab/measure.py cpu builds work/workloads result --cpu 2 --rounds 24
+      - name: FpSlowPaths
+        if: always() && steps.cpu.outcome != 'skipped'
+        run: python3 -I bench/lab/measure.py fp builds work/workloads result --cpu 2 --rounds 24
+      - name: Summary
+        if: always() && steps.cpu.outcome != 'skipped'
+        run: |
+          grep -m1 'Model name' result/machine.txt | tee -a "$GITHUB_STEP_SUMMARY"
+          python3 -I bench/lab/summarize.py result/cpu.json result/fp.json | tee result/summary.md | tee -a "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always() && steps.cpu.outcome != 'skipped'
+        with:
+          name: result-${{ matrix.machine }}-attempt${{ github.run_attempt }}
+          path: result/
+          retention-days: 14
+          if-no-files-found: error
