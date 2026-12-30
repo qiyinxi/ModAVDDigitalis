@@ -383,25 +383,35 @@ def prior_seeds(entry, seed, stack, weekly, symbols, layout):
     return cases
 
 
-def rounding_cases(entry, first, layout):
-    args = rounding_inputs.scalar_operands(entry.get("asm", ""))
-    if args is None:
-        return []
-    op, width, dest, reg = args
-    palette = rounding_inputs.values(op, width, dest)
-    if not palette:
-        return []
+def boundary_cases(first, layout, reg, width, palette, mode=0):
     off, _ = layout.offset[reg]
     size = width//8
     out = []
     for value in palette:
         block = bytearray(first)
-        for name in ("FPCR", "FPSR", "NZCV"):
+        for name, control in (("FPCR", mode << 22), ("FPSR", 0), ("NZCV", 0)):
             start, n = layout.offset[name]
-            block[start:start+n] = bytes(n)
+            block[start:start+n] = control.to_bytes(n, "little")
         block[off:off+size] = value.to_bytes(size, "little")
         out.append(bytes(block))
     return out
+
+
+def rounding_cases(entry, first, layout):
+    args = rounding_inputs.scalar_operands(entry.get("asm", ""))
+    if args is None:
+        return []
+    op, width, dest, reg = args
+    return boundary_cases(first, layout, reg, width, rounding_inputs.values(op, width, dest))
+
+
+def rmode_cases(entry, first, layout):
+    args = rounding_inputs.scalar_operands(entry.get("asm", ""))
+    if args is None:
+        return []
+    op, width, dest, reg = args
+    return [case for mode, palette in rounding_inputs.mode_values(op, width, dest)
+            for case in boundary_cases(first, layout, reg, width, palette, mode)]
 
 
 def seeds(entry, seed, stack, weekly, symbols, layout):
@@ -410,6 +420,8 @@ def seeds(entry, seed, stack, weekly, symbols, layout):
     added = rounding_cases(entry, prior[0], layout)
     if added:
         entry["rounding_fixed_start"] = end
+        entry["rmode_fixed_start"] = end+len(added)
+        added += rmode_cases(entry, prior[0], layout)
     return prior[:end] + added + prior[end:]
 
 

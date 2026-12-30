@@ -28,6 +28,16 @@ def integer_halves(width):
 
 
 @lru_cache(maxsize=None)
+def last_halves(width):
+    """The first and last ties whose ULP is 0.5, 2^22+0.5 and 2^23-0.5 for FP32.
+
+    The neighbours are integers. The integer below is even for one tie, odd for the other.
+    """
+    f, b = FRAC[width], BIAS[width]
+    return neighbours(width, (((b+f-1) << f) + 1, ((b+f) << f) - 1))
+
+
+@lru_cache(maxsize=None)
 def narrowing_halves(width, precision):
     """Ties around 1 at even and odd destination significands; both signs.
 
@@ -56,6 +66,15 @@ def values(op, source, dest):
             # input patterns, not a claim about the configured FP8 format.
             return narrowing_halves(source, 2) + narrowing_halves(source, 3)
     return ()
+
+
+def mode_values(op, source, dest):
+    """(RMode, values) of the later stage: values() again under RP, RM and RZ, and the
+    last ties under all four modes. Mode 0 of values() has its own, older stage."""
+    near = values(op, source, dest)
+    last = last_halves(source) if near and to_integer(op) else ()
+    return tuple((mode, palette) for mode in range(4)
+                 if (palette := (near if mode else ()) + last))
 
 
 def scalar_operands(asm):

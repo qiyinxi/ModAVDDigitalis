@@ -9,6 +9,7 @@ from pathlib import Path
 import sys
 sys.path.insert(0,str(Path(__file__).resolve().parent))
 import oracle,descriptors,check,sigill_protocol,severity,guest_caps,known_outcomes,word_lists,machines
+from observed_failures import FIXED_STAGES
 
 
 def system_registers(corpus,tier,by_key):
@@ -78,6 +79,11 @@ def default_value_table(by_key):
     if not grouped:
         lines.extend(["","No default-FPCR numerical errors in the available receipts; see the missing-shard failures below."])
     return lines
+
+def registry_matched(entry):
+    """Every reviewed wrong input came back unchanged. The row itself can still have failed on
+    a random input, which is an error of its own."""
+    return bool(entry.get("wrong_value_inputs") and entry.get("fp_registry_reference",{}).get("exact"))
 
 def main():
     p=argparse.ArgumentParser()
@@ -534,7 +540,7 @@ def main():
             continue
         for key in spec["rows"]:
             entry=by_key.get(key,{}).get(mode,{})
-            if entry.get("status")!="known-failure" or not entry.get("wrong_value_inputs"):
+            if not registry_matched(entry):
                 errors.append(f"reviewed numerical discrepancy no longer has a matching result: {category}/{key}/{mode}")
             else:
                 known_fp_inputs+=entry["wrong_value_inputs"]
@@ -549,7 +555,7 @@ def main():
                 if transition:=e.get("baseline_changes"):
                     audit.write(json.dumps({"key":key,"word":e["word"],"mode":mode,
                         "asm":e["asm"],"first_new_input":e.get("baseline_changes_start"),
-                        **{name:e[name] for name in ("added_fixed_start","narrow_fixed_start","rounding_fixed_start") if name in e},
+                        **{name:e[name] for name in FIXED_STAGES if name in e},
                         "cases":transition},separators=(",",":"))+"\n")
     severity_lines,severe_index=severity.summarize(by_key,a.results/"fp-known-reference-sources.tsv")
     sigill_rows.sort(key=lambda r:(not r["claimed"],not r["defined"],r["key"],r["mode"]))

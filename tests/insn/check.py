@@ -552,7 +552,7 @@ def fp_value_result(expected,actual,blobs,entry,mode,seed,known,stack,tail,row,o
         row["fp_registry_reference"]={
             "cases":observed_failures.runs(sorted(previous_cases)),
             "source":source,"exact":verdict=="known-failure"}
-    boundaries=("added_fixed_start", "narrow_fixed_start", "rounding_fixed_start")
+    boundaries=observed_failures.FIXED_STAGES
     for name in boundaries:
         if name in entry:
             row[name]=entry[name]
@@ -573,14 +573,19 @@ def fp_value_result(expected,actual,blobs,entry,mode,seed,known,stack,tail,row,o
         if key in frozen.rounding_transition:
             if "rounding_fixed_start" not in entry:
                 raise ValueError(f"{key}: rounding fixed-input boundary missing")
-            frozen.confirm_transition(key,wrong,entry["rounding_fixed_start"],frozen.rounding_transition,end=limit)
+            frozen.confirm_transition(key,wrong,entry["rounding_fixed_start"],frozen.rounding_transition,
+                                      end=entry.get("rmode_fixed_start",limit))
+        if key in frozen.rmode_transition:
+            if "rmode_fixed_start" not in entry:
+                raise ValueError(f"{key}: rounding-mode fixed-input boundary missing")
+            frozen.confirm_transition(key,wrong,entry["rmode_fixed_start"],frozen.rmode_transition,end=limit)
     except ValueError as exc:
         row["status"]="failed"; row["error"]=str(exc); row["source"]=source
         if previous_cases: row["fp_registry_reference"]["exact"]=False
         print(f"{key}: {exc}",file=sys.stderr)
         return accepted  # preserve other independent results
     if verdict in ("failed","unexpected-pass"):
-        row["baseline_changes_start"]=entry.get("rounding_fixed_start",limit)
+        row["baseline_changes_start"]=entry.get("rmode_fixed_start",limit)
         row["baseline_changes"]=frozen.changes(key,wrong,paths,row["baseline_changes_start"])
     reviewed=frozen.reviewed_fields(key)
     novel=[w for w in extra if not {d["field"] for d in w["diffs"]} <= reviewed]
@@ -817,7 +822,7 @@ def main():
                     continue
                 blobs=oracle.entry_seeds(entry,meta,chunk)
                 row["case_count"]=len(blobs)
-                for boundary in ("added_fixed_start", "narrow_fixed_start", "rounding_fixed_start"):
+                for boundary in observed_failures.FIXED_STAGES:
                     if boundary in entry:
                         row[boundary]=entry[boundary]
                 phased_a9=(digitalis and index_witness and not a.negative and

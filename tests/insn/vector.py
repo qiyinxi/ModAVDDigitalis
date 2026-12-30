@@ -430,23 +430,23 @@ def default_inputs(entry, stack, layout):
     return out
 
 
-def rounding_cases(entry, first, layout):
+def rounding_operand(entry):
+    """Source register, its lane width and the destination's, or None."""
     args = operands(entry)
     if len(args) < 2:
-        return []
+        return None
     _, dest, _ = args[0]
     reg, width, _ = args[1]
-    if reg is None or not reg.startswith("V"):
-        return []
-    palette = rounding_inputs.values(entry["form"], width, dest)
-    if not palette:
-        return []
+    return (reg, width, dest) if reg is not None and reg.startswith("V") else None
+
+
+def boundary_cases(first, layout, reg, width, palette, mode=0):
     off, size = layout.offset[reg]
     lane = width // 8
     out = []
     for i in range(len(palette)):
         block = bytearray(first)
-        put(block, layout, "FPCR", 0)
+        put(block, layout, "FPCR", mode << 22)
         put(block, layout, "FPSR", 0)
         put(block, layout, "NZCV", 0)
         # Every physical lane sees every tie and both neighbours. No splats;
@@ -455,6 +455,24 @@ def rounding_cases(entry, first, layout):
                                       for j in range(size//lane))
         out.append(bytes(block))
     return out
+
+
+def rounding_cases(entry, first, layout):
+    operand = rounding_operand(entry)
+    if operand is None:
+        return []
+    reg, width, dest = operand
+    return boundary_cases(first, layout, reg, width,
+                          rounding_inputs.values(entry["form"], width, dest))
+
+
+def rmode_cases(entry, first, layout):
+    operand = rounding_operand(entry)
+    if operand is None:
+        return []
+    reg, width, dest = operand
+    return [case for mode, palette in rounding_inputs.mode_values(entry["form"], width, dest)
+            for case in boundary_cases(first, layout, reg, width, palette, mode)]
 
 
 def prior_seeds(entry, seed, stack, weekly, symbols, layout):
@@ -475,6 +493,8 @@ def seeds(entry, seed, stack, weekly, symbols, layout):
     added = rounding_cases(entry, prior[0], layout)
     if added:
         entry["rounding_fixed_start"] = end
+        entry["rmode_fixed_start"] = end+len(added)
+        added += rmode_cases(entry, prior[0], layout)
     suffix = prior[end:]
     if weekly and "added_fixed_start" in entry:
         # Only the dedicated weekly tail changes. Preserve all operand bytes,

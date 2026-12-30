@@ -15,6 +15,10 @@ import re
 import struct
 
 
+# Every append to the fixed inputs, in case order. The seed-dependent tail follows the last one.
+FIXED_STAGES=("added_fixed_start","narrow_fixed_start","rounding_fixed_start","rmode_fixed_start")
+
+
 def runs(numbers):
     answer = []
     for value in numbers:
@@ -58,6 +62,7 @@ class Registry:
         # their own #59 transition. Each keeps its exact prior fingerprint.
         self.narrow_transition=read_transition(known_dir/"transition-fp-narrowing.tsv",category,mode)
         self.rounding_transition=read_transition(known_dir/"transition-fp-rounding.tsv",category,mode)
+        self.rmode_transition=read_transition(known_dir/"transition-fp-rmode.tsv",category,mode)
         path=known_dir/self.basename
         if path.is_file():
             spec=json.loads(path.read_text())

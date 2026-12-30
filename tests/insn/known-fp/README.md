@@ -268,7 +268,18 @@ Together these registries record 2,440,503 wrong observations out of 17,278,440 
 
 ### Rounding-boundary follow-up
 
-The fixed inputs are ordered as the historical #41/#59 prefix, then #61's scalar narrowing additions (`narrow_fixed_start`), then the new finite rounding boundaries (`rounding_fixed_start`), with the seed-dependent tail last. `transition-41.tsv` / `transition-vector-default.tsv`, `transition-fp-narrowing.tsv`, and the separately loaded `transition-fp-rounding.tsv` are never merged into one audit. A stage is checked on its own input prefix (excluding later appends), and the combined value/tier registry still requires exact agreement. The rounding transition table gains rows only after independently measured ARM/QEMU values agree and the translated result differs; no values are registered in advance.
+The fixed inputs are ordered as the historical #41/#59 prefix, then #61's scalar narrowing additions (`narrow_fixed_start`), then the finite rounding boundaries (`rounding_fixed_start`), then the same boundaries under the other rounding modes (`rmode_fixed_start`), with the seed-dependent tail last. `transition-41.tsv` / `transition-vector-default.tsv`, `transition-fp-narrowing.tsv`, `transition-fp-rounding.tsv` and `transition-fp-rmode.tsv` are never merged into one audit. A stage is checked on its own input prefix (excluding later appends), and the combined value/tier registry still requires exact agreement. The rounding transition table gains rows only after independently measured ARM/QEMU values agree and the translated result differs; no values are registered in advance.
+
+#### Boundaries under the other rounding modes
+
+The inputs from `rounding_fixed_start` all have FPCR=0. Vector FCVTAS and FCVTAU added a constant in the guest's rounding mode, so exact ties came out one too small under other modes, and only a random input of another seed showed it. The inputs from `rmode_fixed_start` repeat those boundaries with FPCR.RMode 1, 2 and 3 (RP, RM, RZ). Conversions to an integer and FRINT also get the first and last tie that the source format can hold and both neighbours, in all four modes: 512.5 and 1023.5 for FP16, 2^22+0.5 and 2^23-0.5 for FP32, 2^51+0.5 and 2^52-0.5 for FP64. That is 102 inputs for each of these tests and 36 for each narrowing test.
+
+Nothing is registered in advance, so the first run fails for every test that has an error on these inputs. To register what it measured:
+
+1. Use a run with seed 54017 in which every scalar FP and vector reference job passed.
+2. In `fp-baseline-transition.jsonl`, every line must have only `new-input errors`. Any other class is a change to an old input and needs its own explanation.
+3. Decode the candidates `<category>--<mode>.json` in the `insn-results-*` artifacts. On the new cases, a difference in a field other than FPSR is a wrong value. Fix it if possible and measure again.
+4. Copy the remaining candidates here unchanged. For each changed row, add a line to `transition-fp-rmode.tsv` with the columns of `transition-fp-rounding.tsv`: the new case ranges and their count, the fingerprint of the old row (`-` if there was none) and of the new one. The next run rebuilds the old fingerprint from the input bytes.
 
 #### Measured finite rounding-boundary extension
 

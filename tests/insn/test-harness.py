@@ -857,7 +857,7 @@ for case in (
             old_tail=[b[:off]+bytes(n)+b[off+n:] if i%2==0 else b
                       for i,b in enumerate(old_tail)]
             assert sum(severity.field(b,layout,"FPCR")==bytes(n) for b in old_tail)>=8
-        rounding=vector.rounding_cases(entry,prior[0],layout)
+        rounding=vector.rounding_cases(entry,prior[0],layout)+vector.rmode_cases(entry,prior[0],layout)
         assert got[end+len(added):end+len(added)+len(rounding)]==rounding
         assert got[end+len(added)+len(rounding):]==old_tail
         assert len(got)<=vector.MAX_INPUTS
@@ -887,31 +887,43 @@ assert all(len(set(row))==16 for row in vector.default_lanes(8,16,True,False))
 # Explicit finite rounding boundaries, independent constants rather than the
 # generator's own output. These inspect fixture inputs; ARM/QEMU still supply
 # all of the actual arithmetic expected values in the matrix.
-for mnemonic,asm,word,width,centers in (
-        ("frinta","frinta v0.4s, v1.4s","6e218820",32,(0x3f000000,0x3fc00000,0x40200000)),
-        ("frintn","frintn v0.4s, v1.4s","4e218820",32,(0x3f000000,0x3fc00000,0x40200000)),
-        ("fcvtas","fcvtas v0.4s, v1.4s","4e21c820",32,(0x3f000000,0x3fc00000,0x40200000)),
-        ("fcvtn","fcvtn v0.4h, v1.4s","0e216820",32,(0x3f801000,0x3f803000)),
-        ("fcvtn2","fcvtn2 v0.8h, v1.4s","4e216820",32,(0x3f801000,0x3f803000)),
-        ("fcvtxn","fcvtxn v0.2s, v1.2d","2e616820",64,(0x3ff0000010000000,0x3ff0000030000000)),
-        ("bfcvtn","bfcvtn v0.4h, v1.4s","0ea16820",32,(0x3f808000,0x3f818000))):
+# "last": 512.5 and 1023.5, 2^22+0.5 and 2^23-0.5, 2^51+0.5 and 2^52-0.5.
+for mnemonic,asm,word,width,centers,last in (
+        ("frinta","frinta v0.4s, v1.4s","6e218820",32,(0x3f000000,0x3fc00000,0x40200000),(0x4a800001,0x4affffff)),
+        ("frintn","frintn v0.4s, v1.4s","4e218820",32,(0x3f000000,0x3fc00000,0x40200000),(0x4a800001,0x4affffff)),
+        ("fcvtas","fcvtas v0.4s, v1.4s","4e21c820",32,(0x3f000000,0x3fc00000,0x40200000),(0x4a800001,0x4affffff)),
+        ("fcvtas","fcvtas v0.8h, v1.8h","4e79c820",16,(0x3800,0x3e00,0x4100),(0x6001,0x63ff)),
+        ("fcvtau","fcvtau v0.2d, v1.2d","6e61c820",64,
+         (0x3fe0000000000000,0x3ff8000000000000,0x4004000000000000),(0x4320000000000001,0x432fffffffffffff)),
+        ("fcvtn","fcvtn v0.4h, v1.4s","0e216820",32,(0x3f801000,0x3f803000),()),
+        ("fcvtn2","fcvtn2 v0.8h, v1.4s","4e216820",32,(0x3f801000,0x3f803000),()),
+        ("fcvtxn","fcvtxn v0.2s, v1.2d","2e616820",64,(0x3ff0000010000000,0x3ff0000030000000),()),
+        ("bfcvtn","bfcvtn v0.4h, v1.4s","0ea16820",32,(0x3f808000,0x3f818000),())):
     entry={"word":word,"key":word,"form":mnemonic,"asm":asm}
-    expected={s | (c+d) for c in centers for s in (0,1<<(width-1)) for d in (-1,0,1)}
+    expected,ends=({s | (c+d) for c in ties for s in (0,1<<(width-1)) for d in (-1,0,1)}
+                   for ties in (centers,last))
     prior=vector.prior_seeds(entry,54017,0x600000,False,{},layout)
     for seed,weekly in ((54017,False),(19,False),(19,True)):
         raw=vector.prior_seeds(entry,seed,0x600000,weekly,{},layout)
         got=vector.seeds(entry,seed,0x600000,weekly,{},layout)
         assert entry["rounding_fixed_start"]==len(prior) and got[:len(prior)]==prior
         end=len(got)-vector.tail_inputs(seed,weekly)
-        added=got[len(prior):end]
+        added=got[len(prior):entry["rmode_fixed_start"]]
+        modes=got[entry["rmode_fixed_start"]:end]
         assert len(added)==len(expected) and len(got)<=vector.MAX_INPUTS
+        assert len(modes)==3*len(expected)+4*len(ends)
+        assert all(severity.field(b,layout,"FPSR")==bytes(8) for b in modes)
         assert all(severity.field(b,layout,"FPCR")==bytes(8) and
                    severity.field(b,layout,"FPSR")==bytes(8) for b in added)
         n=width//8
         for lane in range(16//n):
             assert {int.from_bytes(severity.field(b,layout,"V1")[lane*n:(lane+1)*n],"little")
                     for b in added}==expected
-        assert all(severity.field(b,layout,"V0")==severity.field(prior[0],layout,"V0") for b in added)
+            # Every lane sees every value under each rounding mode.
+            assert {(int.from_bytes(severity.field(b,layout,"FPCR"),"little"),
+                     int.from_bytes(severity.field(b,layout,"V1")[lane*n:(lane+1)*n],"little")) for b in modes}=={
+                (m<<22,v) for m in range(4) for v in (expected|ends if m else ends)}
+        assert all(severity.field(b,layout,"V0")==severity.field(prior[0],layout,"V0") for b in added+modes)
         expected_tail=raw[len(prior):]
         if weekly:
             off,n=layout.offset["FPCR"]

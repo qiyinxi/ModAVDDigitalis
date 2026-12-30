@@ -309,9 +309,35 @@ with tempfile.TemporaryDirectory() as tmp:
     assert same_kind["status"]=="known-failure" and same_kind["random_wrong_inputs"]==1
     assert same_kind["severity"]["details"][-1]["fpcr"]==0
     assert same_kind["severity"]["details"][-1]["operands"][0]["value"]=="0x3c02"
+    # The summary reports a random failure once: the reviewed inputs of that row did match.
+    from summary import registry_matched
+    assert registry_matched(accepted) and registry_matched(wrong_sign)
+    assert not registry_matched(changed) and not registry_matched(partial)
+    # The rounding-mode stage is the last append: only its own cases count as new inputs,
+    # and a row of its table needs both the boundary and the old fingerprint.
+    prefix=fresh(); judge((0xbbff,0xbc00,0xbc00),prefix)
+    old,new=(x.rows[probe["key"]][0] for x in (prefix,builder))
+    def table(digest):
+        (folder/"transition-fp-rmode.tsv").write_text(
+            f"fp-arithmetic\t{mode}\t{probe['key']}\t1\t1\t{digest}\t{new}\n")
+    table(old)
+    missing=judge((0xbbff,0xbbff,0xbc00),fresh())
+    assert missing["status"]=="failed" and "boundary missing" in missing["error"]
+    probe.update(rounding_fixed_start=0,rmode_fixed_start=1)
+    staged=judge((0xbbff,0xbbff,0xbc00),fresh())
+    assert staged["status"]=="known-failure" and staged["rmode_fixed_start"]==1
+    regrown=judge((0xbbff,0xbbfe,0xbc00),fresh())
+    assert regrown["status"]=="failed" and regrown["baseline_changes_start"]==1
+    (folder/builder.basename).unlink()  # nothing reviewed yet: the first measured run
+    first=judge((0xbbff,0xbbff,0xbc00),fresh())
+    assert first["status"]=="failed" and first["baseline_changes"]=={
+        "new-input errors":"1","new errors on old inputs":"0"}
+    table("f"*64)
+    corrupt=judge((0xbbff,0xbbff,0xbc00),fresh())
+    assert corrupt["status"]=="failed" and "fingerprint" in corrupt["error"]
 print("FCVT narrowing cases, recovered NaN features and production FP gate negative controls passed.")
 
-# The historical #41, #61 narrowing and later rounding appends can share
+# The historical #41, #61 narrowing and both later rounding appends can share
 # one key. Audit each stage against its own prefix while retaining the
 # combined exact value/tier registry. A corrupt older audit must fail even
 # when the new stage's full fingerprint is correct.
@@ -319,55 +345,66 @@ with tempfile.TemporaryDirectory() as tmp:
     folder=Path(tmp); mode="two-gear"; key="1e23c020"
     fixture={"key":key,"mode":mode,"case":0,"input":"00"*32,
              "diffs":[{"field":"FPSR","expected":"10","actual":"00"}]}
-    samples=[dict(fixture,case=i,input=f"{i:02x}"*32) for i in range(4)]
+    samples=[dict(fixture,case=i,input=f"{i:02x}"*32) for i in range(5)]
     registry=Registry("fp-convert",mode,folder)
     hashes=[]
-    for count in (1,2,3,4):
+    for count in (1,2,3,4,5):
         registry.observe(key,samples[:count],"H"*count)
         hashes.append(registry.rows[key][0])
     registry.write(folder/registry.basename)
     for name,i in (("transition-41.tsv",1),("transition-fp-narrowing.tsv",2),
-                   ("transition-fp-rounding.tsv",3)):
+                   ("transition-fp-rounding.tsv",3),("transition-fp-rmode.tsv",4)):
         (folder/name).write_text(f"fp-convert\t{mode}\t{key}\t{i}\t1\t{hashes[i-1]}\t{hashes[i]}\n")
     checked=Registry("fp-convert",mode,folder)
     assert checked.transition[key]==({1},hashes[0],hashes[1])
     assert checked.narrow_transition[key]==({2},hashes[1],hashes[2])
     assert checked.rounding_transition[key]==({3},hashes[2],hashes[3])
-    assert checked.observe(key,samples,"HHHH")=="known-failure"
+    assert checked.rmode_transition[key]==({4},hashes[3],hashes[4])
+    assert checked.observe(key,samples,"HHHHH")=="known-failure"
     for stage,table in ((1,checked.transition),(2,checked.narrow_transition),
-                        (3,checked.rounding_transition)):
+                        (3,checked.rounding_transition),(4,checked.rmode_transition)):
         checked.confirm_transition(key,samples,stage,table,end=stage+1)
         broken={key:({stage},"f"*64,hashes[stage])}
         try: checked.confirm_transition(key,samples,stage,broken,end=stage+1)
         except ValueError as exc: assert "fingerprint" in str(exc)
         else: raise AssertionError(f"incorrect pre-stage-{stage} fingerprint was accepted")
-print("Historical, narrowing and rounding fixed-input transition audits are independent.")
+print("Historical, narrowing, rounding and rounding-mode fixed-input transition audits are independent.")
 
 
 # Exact source bit boundaries for scalar FP conversions. The old fixed prefix
 # (including previous unary/default constraints) and replay/weekly tail remain
 # unchanged. This test is performed by CI, not a local guest process.
-for word,asm,width,centers in (
-        ("1e264020","frinta s0, s1",32,(0x3f000000,0x3fc00000,0x40200000)),
-        ("1e244020","frintn s0, s1",32,(0x3f000000,0x3fc00000,0x40200000)),
-        ("1e240020","fcvtas w0, s1",32,(0x3f000000,0x3fc00000,0x40200000)),
-        ("1e23c020","fcvt h0, s1",32,(0x3f801000,0x3f803000)),
-        ("1e624020","fcvt s0, d1",64,(0x3ff0000010000000,0x3ff0000030000000)),
-        ("1e63c020","fcvt h0, d1",64,(0x3ff0020000000000,0x3ff0060000000000)),
-        ("1e634020","bfcvt h0, s1",32,(0x3f808000,0x3f818000))):
+# "last": 512.5 and 1023.5, 2^22+0.5 and 2^23-0.5, 2^51+0.5 and 2^52-0.5.
+for word,asm,width,centers,last in (
+        ("1ee64020","frinta h0, h1",16,(0x3800,0x3e00,0x4100),(0x6001,0x63ff)),
+        ("1e264020","frinta s0, s1",32,(0x3f000000,0x3fc00000,0x40200000),(0x4a800001,0x4affffff)),
+        ("1e244020","frintn s0, s1",32,(0x3f000000,0x3fc00000,0x40200000),(0x4a800001,0x4affffff)),
+        ("1e240020","fcvtas w0, s1",32,(0x3f000000,0x3fc00000,0x40200000),(0x4a800001,0x4affffff)),
+        ("1e664020","frinta d0, d1",64,(0x3fe0000000000000,0x3ff8000000000000,0x4004000000000000),
+         (0x4320000000000001,0x432fffffffffffff)),
+        ("1e23c020","fcvt h0, s1",32,(0x3f801000,0x3f803000),()),
+        ("1e624020","fcvt s0, d1",64,(0x3ff0000010000000,0x3ff0000030000000),()),
+        ("1e63c020","fcvt h0, d1",64,(0x3ff0020000000000,0x3ff0060000000000),()),
+        ("1e634020","bfcvt h0, s1",32,(0x3f808000,0x3f818000),())):
     entry={"word":word,"key":word,"asm":asm}
-    expected={s | (c+d) for c in centers for s in (0,1<<(width-1)) for d in (-1,0,1)}
+    expected,ends=({s | (c+d) for c in ties for s in (0,1<<(width-1)) for d in (-1,0,1)}
+                   for ties in (centers,last))
     fixed=fp.prior_seeds(entry,54017,0x600000,False,{},oracle.LAYOUT)
     for seed,weekly in ((54017,False),(19,False),(19,True)):
         raw=fp.prior_seeds(entry,seed,0x600000,weekly,{},oracle.LAYOUT)
         got=fp.seeds(entry,seed,0x600000,weekly,{},oracle.LAYOUT)
         end=len(got)-fp.tail_inputs(seed,weekly)
-        added=got[len(fixed):end]
+        added=got[len(fixed):entry["rmode_fixed_start"]]
         assert entry["rounding_fixed_start"]==len(fixed) and got[:len(fixed)]==fixed
         if "narrow_fixed_start" in entry:
             assert entry["added_fixed_start"]<=entry["narrow_fixed_start"]==len(fixed)-8
         assert len(added)==len(expected) and len(got)<=fp.MAX_INPUTS
         assert all(val(b,"FPCR")==0 and val(b,"FPSR")==0 for b in added)
         assert {val(b,"V1",width//8) for b in added}==expected
+        modes=got[entry["rmode_fixed_start"]:end]
+        assert len(modes)==3*len(expected)+4*len(ends)
+        assert all(val(b,"FPSR")==val(b,"NZCV")==0 for b in modes)
+        assert {(val(b,"FPCR"),val(b,"V1",width//8)) for b in modes}=={
+            (m<<22,v) for m in range(4) for v in (expected|ends if m else ends)}
         assert got[end:]==raw[len(fixed):]
-print("Scalar finite FPCR=0 rounding boundaries and unchanged historical inputs validated.")
+print("Scalar finite rounding boundaries under all four rounding modes and unchanged historical inputs validated.")
