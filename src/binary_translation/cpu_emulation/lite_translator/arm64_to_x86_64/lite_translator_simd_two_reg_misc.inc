@@ -1872,63 +1872,31 @@
       }
       // Vector FCVTAS / FCVTAU (round-to-nearest, ties-away-from-zero, FP -> int).
       //
-      // x86 ROUNDPS/ROUNDPD have no ties-away rounding mode (only RNE/floor/
-      // ceil/trunc/MXCSR).  Reuse the FRINTA V trick: per lane,
-      //     addend = copysign(0.5, x)              (gated to 0 when |x| >= 2^p)
-      //     FCVTA*(x) = trunc(x + addend)
-      // where p is the FP mantissa precision (23 for FP32, 52 for FP64).
-      // The magnitude gate is required to avoid the ties-to-even bump on
-      // odd-mantissa integers >= 2^p: for |x| >= 2^p, x is
-      // already integer in its FP type, so the addend must be zero.
-      //
-      // After the FRINTA add-and-trunc step, xn holds the round-to-nearest-
-      // ties-away of the input as an integer-valued FP.  Saturation:
+      // EmitRoundAway leaves the rounded input in xn as an integer-valued FP.
+      // Infinities, NaNs and the sign of zero survive it, so the saturation
+      // classifiers still distinguish them:
       //   FP64 .2D:        per-lane scalar Cvttsd2siq + signed/unsigned fix-up
       //   FP32 .2S/.4S:    vector CVTTPS2DQ + FCVTZ{S,U} V saturation fix-up
       // FP16 .4H/.8H bails to the interpreter (matches FCVTNS V etc.).
-      //
-      // ROUNDPS/PD imm=3 = truncate-toward-zero + suppress-inexact.  NaN/
-      // +/-Inf/sign-of-zero pass through ADDPS/ADDPD and ROUNDPS/PD
-      // unchanged, so the saturation classifiers still distinguish them.
       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtasV:
       case Decoder::AdvSimdTwoRegMiscOpcode::kFcvtauV: {
         if (args.is_fp16) { success_ = false; return; }
         const bool is_unsigned =
             (args.opcode == Decoder::AdvSimdTwoRegMiscOpcode::kFcvtauV);
-        if ((args.size & 1) == 1) {
+        const bool is_double = args.size & 1;
+        if (is_double && !args.q) { success_ = false; return; }   // .1D reserved
+        SimdRegister src = AllocTempSimdReg();
+        if (!success()) { return; }
+        // Inactive lanes must not raise exceptions. Zeros convert to zeros.
+        if (args.q) {
+          LoadVReg(src, args.rn);
+        } else {
+          as_.Movq(src, {.base = Assembler::rbp, .disp = vn_off});
+        }
+        const SimdRegister xn = EmitRoundAway(src, is_double, is_unsigned);
+        if (!success()) { return; }
+        if (is_double) {
           // ---------------- FP64 .2D path ----------------
-          if (!args.q) { success_ = false; return; }   // .1D reserved
-          if (!host_platform::kHasSSE4_2) { success_ = false; return; }
-          SimdRegister xn = AllocTempSimdReg();
-          SimdRegister copysign = AllocTempSimdReg();
-          SimdRegister half = AllocTempSimdReg();
-          SimdRegister abs_bits = AllocTempSimdReg();
-          Register gp_half = AllocTempReg();
-          if (xn == no_simd_register || copysign == no_simd_register ||
-              half == no_simd_register || abs_bits == no_simd_register ||
-              gp_half == no_register) {
-            success_ = false; return;
-          }
-          // FRINTA dance (vector form): build per-lane addend gated by
-          // |x| < 2^52, add to xn, ROUNDPD imm=3.
-          as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
-          as_.Pcmpeqd(abs_bits, abs_bits);
-          as_.Psrlq(abs_bits, int8_t{1});                 // 0x7FFF.. per lane
-          as_.Pand(abs_bits, xn);                          // |bits(xn)|
-          as_.Pcmpeqd(copysign, copysign);
-          as_.Psllq(copysign, int8_t{63});                 // 0x8000.. per lane
-          as_.Pand(copysign, xn);                          // sign bit of xn
-          as_.Movq(gp_half, int64_t{0x3FDFFFFFFFFFFFFFLL});  // pred(0.5): 0.5 rounds 0.4999.. up
-          as_.Movq(half, gp_half);
-          as_.Pshufd(half, half, static_cast<int8_t>(0x44));
-          as_.Por(copysign, half);                          // sign(xn) | 0.5
-          as_.Movq(gp_half, int64_t{0x4330000000000000LL});  // 2^52 (FP64)
-          as_.Movq(half, gp_half);
-          as_.Pshufd(half, half, static_cast<int8_t>(0x44));
-          as_.Pcmpgtq(half, abs_bits);                       // 1s where |x| < 2^52
-          as_.Pand(copysign, half);                          // zero addend if already int
-          as_.Addpd(xn, copysign);
-          as_.Roundpd(xn, xn, int8_t{0x03});                  // trunc + suppress-inexact
           // Per-lane saturation.  Lane 0 reads xn directly; lane 1 uses
           // Pshufd(xmm, xn, 0xEE) to splat xn dwords[2:3] into xmm dword[0:1].
           SimdRegister xmm = AllocTempSimdReg();
@@ -1995,6 +1963,7 @@
               as_.Btsq(tmp, int8_t{63});
               as_.Jmp(*done);
               as_.Bind(sat_max);
+              as_.Cvttsd2siq(tmp, xmm);  // raises IOC
               as_.Movq(tmp, static_cast<int64_t>(-1));
               as_.Jmp(*done);
               as_.Bind(direct_path);
@@ -2010,36 +1979,6 @@
           return;
         }
         // ---------------- FP32 .2S / .4S path ----------------
-        SimdRegister xn = AllocTempSimdReg();
-        SimdRegister copysign = AllocTempSimdReg();
-        SimdRegister half = AllocTempSimdReg();
-        SimdRegister abs_bits = AllocTempSimdReg();
-        Register gp_half = AllocTempReg();
-        if (xn == no_simd_register || copysign == no_simd_register ||
-            half == no_simd_register || abs_bits == no_simd_register ||
-            gp_half == no_register) {
-          success_ = false; return;
-        }
-        // FRINTA dance (FP32 form): build per-lane addend gated by |x| < 2^23,
-        // ADDPS, ROUNDPS imm=3.
-        as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
-        as_.Pcmpeqd(abs_bits, abs_bits);
-        as_.Psrld(abs_bits, int8_t{1});                  // 0x7FFFFFFF per lane
-        as_.Pand(abs_bits, xn);                           // |bits(xn)|
-        as_.Pcmpeqd(copysign, copysign);
-        as_.Pslld(copysign, int8_t{31});                  // 0x80000000 per lane
-        as_.Pand(copysign, xn);                            // sign bit of xn
-        as_.Movl(gp_half, int32_t{0x3EFFFFFF});            // pred(0.5): 0.5 rounds 0.4999.. up
-        as_.Movd(half, gp_half);
-        as_.Pshufd(half, half, static_cast<int8_t>(0x00));
-        as_.Por(copysign, half);                           // sign(xn) | 0.5
-        as_.Movl(gp_half, int32_t{0x4B000000});            // 2^23 (FP32)
-        as_.Movd(half, gp_half);
-        as_.Pshufd(half, half, static_cast<int8_t>(0x00));
-        as_.Pcmpgtd(half, abs_bits);                        // 1s where |x| < 2^23
-        as_.Pand(copysign, half);                            // zero addend if already int
-        as_.Addps(xn, copysign);
-        as_.Roundps(xn, xn, int8_t{0x03});                    // trunc + suppress-inexact
         if (!is_unsigned) {
           // FCVTZS V .2S/.4S saturation fix-up.
           SimdRegister x_dst = AllocTempSimdReg();
@@ -2060,7 +1999,6 @@
           as_.Psrad(x_mask, int8_t{31});                     // 1s = src negative
           as_.Pandn(x_mask, x_eqmin);                        // ~neg & eqmin = pos-ovf
           as_.Pxor(x_dst, x_mask);                            // flip INT_MIN -> INT_MAX
-          if (!args.q) MaskLow64(x_dst);
           as_.Movdqu({.base = Assembler::rbp, .disp = vd_off}, x_dst);
         } else {
           // FCVTZU V .2S/.4S saturation fix-up (offset-by-2^31 trick).
@@ -2068,13 +2006,17 @@
           SimdRegister x_pow31 = AllocTempSimdReg();
           SimdRegister x_needs_off = AllocTempSimdReg();
           SimdRegister x_scratch = AllocTempSimdReg();
+          Register gp_tmp = AllocTempReg();
           if (!success()) { return; }
           as_.Movdqa(x_dst, xn);
           as_.Pxor(x_scratch, x_scratch);                    // 0.0 per lane
           as_.Maxps(x_dst, x_scratch);                        // NaN/neg -> 0
-          as_.Movl(gp_half, int32_t{0x4F000000});             // 2^31 (FP32)
-          as_.Movd(x_pow31, gp_half);
+          as_.Movl(gp_tmp, int32_t{0x4F000000});              // 2^31 (FP32)
+          as_.Movd(x_pow31, gp_tmp);
           as_.Pshufd(x_pow31, x_pow31, int8_t{0x00});
+          as_.Movdqa(x_scratch, x_pow31);
+          as_.Addps(x_scratch, x_scratch);
+          as_.Minps(x_dst, x_scratch);                        // 2^32 at most: exact Subps below
           as_.Movdqa(x_needs_off, x_pow31);
           as_.Cmpleps(x_needs_off, x_dst);                    // 2^31 <= clamped src
           as_.Movdqa(x_scratch, x_pow31);
@@ -2088,7 +2030,6 @@
           as_.Pand(x_pow31, x_needs_off);
           as_.Por(x_dst, x_pow31);
           as_.Por(x_dst, x_scratch);                            // saturate too-big
-          if (!args.q) MaskLow64(x_dst);
           as_.Movdqu({.base = Assembler::rbp, .disp = vd_off}, x_dst);
         }
         return;

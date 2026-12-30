@@ -9339,6 +9339,74 @@ TEST_F(Arm64LiteTranslateRegionTest, FcvtauWdPosInfSaturates) {
   EXPECT_EQ(state_.cpu.x[0], static_cast<uint64_t>(UINT32_MAX));
 }
 
+// Vector FCVTAS and FCVTAU round ties away from zero whatever FPCR.RMode says.
+TEST_F(Arm64LiteTranslateRegionTest, VectorFcvtAwayModeAndFlags) {
+  constexpr uint32_t kSticky = 1u << 27;
+  struct Case {
+    uint32_t insn;  // from V0 to V3
+    uint64_t input[2];
+    uint64_t result[2];
+    uint32_t fpsr;
+  };
+  constexpr Case cases[] = {
+      // FCVTAS .4S: 2.5, -2.5, 7604763.5, -7604764.5
+      {0x4e21c803, {0xc020000040200000, 0xcae814394ae81437},
+        {0xfffffffd00000003, 0xff8bf5e300740a1c}, 16},
+      // 0.5 and its predecessor, both signs
+      {0x4e21c803, {0xbeffffff3effffff, 0xbf0000003f000000}, {0, 0xffffffff00000001}, 16},
+      // 1, -3, 2^23 + 1, -0: no IXC
+      {0x4e21c803, {0xc04000003f800000, 0x800000004b000001}, {0xfffffffd00000001, 0x800001}, 0},
+      // 2^31, -2^31, infinity, NaN
+      {0x4e21c803, {0xcf0000004f000000, 0x7fc000007f800000}, {0x800000007fffffff, 0x7fffffff}, 1},
+      // .2S: 1, -4. The upper half raises no flags.
+      {0x0e21c803, {0xc08000003f800000, 0x3f0000007f800001}, {0xfffffffc00000001, 0}, 0},
+      // FCVTAU .4S: 7604763.5, 7604764.5, 0.5, -0.25
+      {0x6e21c803, {0x4ae814394ae81437, 0xbe8000003f000000}, {0x00740a1d00740a1c, 1}, 16},
+      // 1, 2^31, 2^32 - 256, -0
+      {0x6e21c803, {0x4f0000003f800000, 0x800000004f7fffff}, {0x8000000000000001, 0xffffff00}, 0},
+      // -0.5, -1.25, 2^32, 2^60: IOC without IXC
+      {0x6e21c803, {0xbfa00000bf000000, 0x5d8000004f800000}, {0, UINT64_MAX}, 1},
+      // .2S: 3.5, 4.5
+      {0x2e21c803, {0x4090000040600000, 0xbf8000007f800001}, {0x0000000500000004, 0}, 16},
+      // FCVTAS .2D: 2.5, -(2^52 - 0.5)
+      {0x4e61c803, {0x4004000000000000, 0xc32fffffffffffff}, {3, 0xfff0000000000000}, 16},
+      // 2^52 + 1, -2^63
+      {0x4e61c803, {0x4330000000000001, 0xc3e0000000000000}, {0x0010000000000001, 1ULL << 63}, 0},
+      // predecessor of 0.5, infinity
+      {0x4e61c803, {0x3fdfffffffffffff, 0x7ff0000000000000}, {0, INT64_MAX}, 17},
+      // FCVTAU .2D: 2^52 - 1.5, -0.25
+      {0x6e61c803, {0x432ffffffffffffd, 0xbfd0000000000000}, {0x000fffffffffffff, 0}, 16},
+      // 2^63, 3
+      {0x6e61c803, {0x43e0000000000000, 0x4008000000000000}, {1ULL << 63, 3}, 0},
+      // -1.5, 2^64
+      {0x6e61c803, {0xbff8000000000000, 0x43f0000000000000}, {0, UINT64_MAX}, 1},
+      // 1, NaN
+      {0x6e61c803, {0x3ff0000000000000, 0x7ff8000000000000}, {1, 0}, 1},
+  };
+  for (const auto& c : cases) {
+    for (uint32_t mode = 0; mode < 4; ++mode) {
+      SCOPED_TRACE(::testing::Message() << std::hex << c.insn << " of " << c.input[0] << " "
+                                        << c.input[1] << " mode=" << mode);
+      const uint32_t code[] = {c.insn};
+      memcpy(&state_.cpu.v[0], c.input, sizeof(c.input));
+      memset(&state_.cpu.v[3], 0xff, sizeof(state_.cpu.v[3]));
+      state_.cpu.cached_fpcr = mode << 22;
+      state_.cpu.emulated_fpsr = kSticky;
+      const auto saved = _mm_getcsr();
+      _mm_setcsr(HostMxcsrWithGuestFpcr(0x1f80, state_.cpu.cached_fpcr));
+      const bool ok = Run(code, ToGuestAddr(code) + sizeof(code));
+      const uint32_t flags = state_.cpu.emulated_fpsr | GetHostFpsrFlags();
+      _mm_setcsr(saved);
+      ASSERT_TRUE(ok);
+      uint64_t result[2];
+      memcpy(result, &state_.cpu.v[3], sizeof(result));
+      EXPECT_EQ(result[0], c.result[0]);
+      EXPECT_EQ(result[1], c.result[1]);
+      EXPECT_EQ(flags, kSticky | c.fpsr);
+    }
+  }
+}
+
 // AdvSimd scalar two-reg-misc JIT lowerings: SCVTF / UCVTF / FCVTZS / FCVTZU /
 // FCVTAS / FCVTAU.  These all write the bottom S/D lane of Vd with the upper
 // 96/64 bits zeroed (single-lane semantics).

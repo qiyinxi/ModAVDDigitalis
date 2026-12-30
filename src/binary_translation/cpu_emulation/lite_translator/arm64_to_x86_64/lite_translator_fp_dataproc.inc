@@ -80,6 +80,73 @@
     if (hi != no_simd_register) round(hi);
   }
 
+  // Round x to an integral value for FCVTAS/FCVTAU, with ties away from zero.
+  // Truncate, then add one, with the sign of x, where the fraction that was cut
+  // off is at least 0.5. All but the truncation is exact, so FPCR.RMode has no
+  // effect, and only an input with a fraction raises IXC. Infinities and NaNs
+  // stay. An unsigned conversion of -0.5 or less is out of range: make it a NaN,
+  // which raises IOC in the last compare and never IXC. Changes x.
+  SimdRegister EmitRoundAway(SimdRegister x, bool is_double, bool is_unsigned) {
+    SimdRegister rounded = AllocTempSimdReg();
+    SimdRegister half = AllocTempSimdReg();
+    SimdRegister tmp = AllocTempSimdReg();
+    Register bits = AllocTempReg();
+    if (!success()) return rounded;
+    if (is_double) {
+      as_.Movq(bits, static_cast<int64_t>(is_unsigned ? 0xbfe0000000000000u : 0x3fe0000000000000u));
+      as_.Movq(half, bits);
+      as_.Pshufd(half, half, int8_t{0x44});
+    } else {
+      as_.Movl(bits, static_cast<int32_t>(is_unsigned ? 0xbf000000u : 0x3f000000u));
+      as_.Movd(half, bits);
+      as_.Pshufd(half, half, int8_t{0});
+    }
+    // Unlike 0x0b, the immediate 3 lets ROUND report inexact.
+    const auto truncate = [&] {
+      if (is_double) as_.Roundpd(rounded, x, int8_t{3});
+      else as_.Roundps(rounded, x, int8_t{3});
+    };
+    const auto subtract = [&](SimdRegister a, SimdRegister b) {
+      if (is_double) as_.Subpd(a, b);
+      else as_.Subps(a, b);
+    };
+    const auto less_equal = [&](SimdRegister a, SimdRegister b) {
+      if (is_double) as_.Cmplepd(a, b);
+      else as_.Cmpleps(a, b);
+    };
+    SimdRegister up = is_unsigned ? tmp : half;  // the lanes to correct
+    if (is_unsigned) {
+      as_.Movdqa(tmp, x);
+      less_equal(tmp, half);
+      as_.Por(x, tmp);
+      truncate();
+      as_.Movdqa(tmp, rounded);
+      subtract(tmp, x);
+      less_equal(tmp, half);
+    } else {
+      as_.Pcmpeqd(tmp, tmp);
+      if (is_double) as_.Psllq(tmp, int8_t{63});
+      else as_.Pslld(tmp, int8_t{31});
+      as_.Pand(tmp, x);  // the sign of x
+      truncate();
+      subtract(x, rounded);
+      as_.Pxor(x, tmp);
+      less_equal(half, x);
+    }
+    // Turn a mask of ones into 1.0.
+    if (is_double) {
+      as_.Psrlq(up, int8_t{54});
+      as_.Psllq(up, int8_t{52});
+    } else {
+      as_.Psrld(up, int8_t{25});
+      as_.Pslld(up, int8_t{23});
+    }
+    if (!is_unsigned) as_.Por(up, tmp);
+    if (is_double) as_.Addpd(rounded, up);
+    else as_.Addps(rounded, up);
+    return rounded;
+  }
+
   void EmitConvertToHalf(uint8_t rd, uint8_t rn, half_convert::Kind kind) {
     using namespace half_convert;
     const auto exact = [&] {

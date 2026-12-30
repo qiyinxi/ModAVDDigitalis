@@ -18542,6 +18542,98 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FcvtauVec4S) {
   EXPECT_EQ(VUpperHi64(&state_, 0), 0x000000C900000001ULL);  // {1, 201}
 }
 
+// Vector FCVTAS and FCVTAU of both translators in each mode of FPCR, against the
+// integer algorithm of the interpreter. Heavy leaves .2D to Lite.
+TEST_F(Arm64HeavyOptimizerFrontendTest, VectorFcvtAwayIsExactInEachMode) {
+  struct Form {
+    uint32_t insn;
+    bool is_double;
+    bool is_unsigned;
+  };
+  static constexpr Form kForms[] = {
+      {0x4e21c823, false, false},  // FCVTAS V3.4S, V1.4S
+      {0x0e21c823, false, false},  // FCVTAS V3.2S, V1.2S
+      {0x6e21c823, false, true},   // FCVTAU V3.4S, V1.4S
+      {0x2e21c823, false, true},   // FCVTAU V3.2S, V1.2S
+      {0x4e61c823, true, false},   // FCVTAS V3.2D, V1.2D
+      {0x6e61c823, true, true},    // FCVTAU V3.2D, V1.2D
+  };
+  static constexpr uint64_t kSingles[] = {
+      0, 1, 0x007fffff, 0x00800000,                                // zero, subnormal, normal
+      0x3e800000, 0x3effffff, 0x3f000000, 0x3f000001, 0x3f800000,  // 0.25, 0.5, 1
+      0x3fbfffff, 0x3fc00000, 0x40200000, 0x40600000,              // 1.5, 2.5, 3.5
+      0x4a7ffffe, 0x4a7fffff, 0x4a800001, 0x4a800003, 0x4ae81437,  // 2^22, 7604763.5
+      0x4afffffd, 0x4affffff, 0x4b000000, 0x4b000001, 0x4b7fffff,  // 2^23
+      0x4effffff, 0x4f000000, 0x4f000001, 0x4f7fffff, 0x4f800000,  // 2^31, 2^32
+      0x5d800001, 0x7f7fffff, 0x7f800000, 0x7f800001, 0x7fc00000, 0x7fffffff};
+  static constexpr uint64_t kDoubles[] = {
+      0, 1, 0x000fffffffffffff, 0x0010000000000000,
+      0x3fd0000000000000, 0x3fdfffffffffffff, 0x3fe0000000000000, 0x3fe0000000000001,
+      0x3ff0000000000000, 0x3ff7ffffffffffff, 0x3ff8000000000000, 0x4004000000000000,
+      0x400c000000000000, 0x41dfffffffe00000, 0x41effffffff00000,  // 3.5, 2^31 - 0.5, 2^32 - 0.5
+      0x431fffffffffffff, 0x4320000000000001, 0x4320000000000003,  // 2^51
+      0x432ffffffffffffd, 0x432fffffffffffff, 0x4330000000000000, 0x4330000000000001,  // 2^52
+      0x43dfffffffffffff, 0x43e0000000000000, 0x43e0000000000001,  // 2^63
+      0x43efffffffffffff, 0x43f0000000000000, 0x7fefffffffffffff,  // 2^64
+      0x7ff0000000000000, 0x7ff0000000000001, 0x7ff8000000000000, 0x7fffffffffffffff};
+  constexpr uint32_t kIdc = 1u << 7;
+  ThreadState reference{};
+
+  for (const Form& form : kForms) {
+    TranslatedInsn lite(form.insn, /*heavy=*/false);
+    TranslatedInsn heavy(form.insn, /*heavy=*/true);
+    ASSERT_TRUE(lite.success()) << std::hex << form.insn;
+    ASSERT_EQ(heavy.success(), !form.is_double) << std::hex << form.insn;
+    const bool q = form.insn & (1u << 30);
+    // The same value in both halves of 64 bits.
+    const uint64_t repeat = form.is_double ? 1 : 0x100000001;
+
+    auto check = [&](uint64_t bits, uint32_t fpcr) {
+      reference.cpu.cached_fpcr = fpcr;
+      reference.cpu.emulated_fpsr = 0;
+      const uint64_t expected = repeat * FcvtNearest(&reference,
+                                                     form.is_double,
+                                                     form.is_double ? 64 : 32,
+                                                     form.is_unsigned,
+                                                     /*ties_away=*/true,
+                                                     bits);
+      // Neither translator raises IDC for a flushed input.
+      const uint32_t flags = reference.cpu.emulated_fpsr & ~kIdc;
+      for (TranslatedInsn* insn : {&lite, &heavy}) {
+        if (!insn->success()) continue;
+        state_.cpu.cached_fpcr = fpcr;
+        state_.cpu.emulated_fpsr = 0;
+        // Inactive lanes with a signaling NaN must not raise a flag.
+        SetV128(&state_, 1, repeat * bits, q ? repeat * bits : 0x7f8000017f800001);
+        SetV128(&state_, 3, UINT64_MAX, UINT64_MAX);
+        const uint32_t host_flags = insn->Run(&state_);
+        EXPECT_EQ(VLo64(&state_, 3), expected) << "heavy=" << (insn == &heavy);
+        EXPECT_EQ(VUpperHi64(&state_, 3), q ? expected : 0) << "heavy=" << (insn == &heavy);
+        EXPECT_EQ(state_.cpu.emulated_fpsr | host_flags, flags) << "heavy=" << (insn == &heavy);
+      }
+    };
+    auto check_all = [&](const auto& magnitudes) {
+      for (uint64_t magnitude : magnitudes) {
+        for (uint32_t mode = 0; mode < 32; ++mode) {
+          SCOPED_TRACE(::testing::Message() << std::hex << form.insn << " of " << magnitude
+                                            << " mode=" << mode);
+          // FPCR.RMode, FZ, DN and the sign.
+          const uint64_t sign = uint64_t{mode >> 4} << (form.is_double ? 63 : 31);
+          check(magnitude | sign,
+                ((mode & 3) << 22) | (((mode >> 2) & 1) << 24) | (((mode >> 3) & 1) << 25));
+          if (HasFailure()) return;
+        }
+      }
+    };
+    if (form.is_double) {
+      check_all(kDoubles);
+    } else {
+      check_all(kSingles);
+    }
+    ASSERT_FALSE(HasFailure());
+  }
+}
+
 // ---- SADDLP/UADDLP/SADALP/UADALP pairwise long add / accumulate (heavy). ----
 
 // UADDLP v0.4h, v1.8b (Q=0): unsigned pair-sum of bytes
