@@ -495,6 +495,10 @@ def seeds(entry, seed, stack, weekly, symbols, layout):
         entry["rounding_fixed_start"] = end
         entry["rmode_fixed_start"] = end+len(added)
         added += rmode_cases(entry, prior[0], layout)
+    flush = rounding_inputs.flush_cases(entry, prior[0], layout)
+    if flush:
+        entry["flush_fixed_start"] = end+len(added)
+        added += flush
     suffix = prior[end:]
     if weekly and "added_fixed_start" in entry:
         # Only the dedicated weekly tail changes. Preserve all operand bytes,

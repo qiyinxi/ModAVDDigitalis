@@ -328,6 +328,22 @@ with tempfile.TemporaryDirectory() as tmp:
     assert staged["status"]=="known-failure" and staged["rmode_fixed_start"]==1
     regrown=judge((0xbbff,0xbbfe,0xbc00),fresh())
     assert regrown["status"]=="failed" and regrown["baseline_changes_start"]==1
+    # Without rounding boundaries the flush-to-zero stage follows the older inputs directly.
+    # Its errors do not count for the audit of the stage before it.
+    for name in ("rounding_fixed_start","rmode_fixed_start"): del probe[name]
+    (folder/"transition-fp-rmode.tsv").rename(folder/"transition-fp-flush.tsv")
+    missing=judge((0xbbff,0xbbff,0xbc00),fresh())
+    assert missing["status"]=="failed" and "boundary missing" in missing["error"]
+    probe.update(added_fixed_start=0,flush_fixed_start=1)
+    archive=folder/"transition-41.tsv"
+    archive.write_text(f"fp-arithmetic\t{mode}\t{probe['key']}\t0\t1\t-\t{old}\n")
+    assert judge((0xbbff,0xbbff,0xbc00),fresh())["status"]=="known-failure"
+    archive.write_text(f"fp-arithmetic\t{mode}\t{probe['key']}\t0\t1\t{'f'*64}\t{old}\n")
+    corrupt=judge((0xbbff,0xbbff,0xbc00),fresh())
+    assert corrupt["status"]=="failed" and "fingerprint" in corrupt["error"]
+    archive.unlink(); (folder/"transition-fp-flush.tsv").unlink()
+    del probe["added_fixed_start"],probe["flush_fixed_start"]
+    probe.update(rounding_fixed_start=0,rmode_fixed_start=1)
     (folder/builder.basename).unlink()  # nothing reviewed yet: the first measured run
     first=judge((0xbbff,0xbbff,0xbc00),fresh())
     assert first["status"]=="failed" and first["baseline_changes"]=={
@@ -337,7 +353,7 @@ with tempfile.TemporaryDirectory() as tmp:
     assert corrupt["status"]=="failed" and "fingerprint" in corrupt["error"]
 print("FCVT narrowing cases, recovered NaN features and production FP gate negative controls passed.")
 
-# The historical #41, #61 narrowing and both later rounding appends can share
+# The historical #41, #61 narrowing and the three later appends can share
 # one key. Audit each stage against its own prefix while retaining the
 # combined exact value/tier registry. A corrupt older audit must fail even
 # when the new stage's full fingerprint is correct.
@@ -345,30 +361,33 @@ with tempfile.TemporaryDirectory() as tmp:
     folder=Path(tmp); mode="two-gear"; key="1e23c020"
     fixture={"key":key,"mode":mode,"case":0,"input":"00"*32,
              "diffs":[{"field":"FPSR","expected":"10","actual":"00"}]}
-    samples=[dict(fixture,case=i,input=f"{i:02x}"*32) for i in range(5)]
+    samples=[dict(fixture,case=i,input=f"{i:02x}"*32) for i in range(6)]
     registry=Registry("fp-convert",mode,folder)
     hashes=[]
-    for count in (1,2,3,4,5):
+    for count in range(1,7):
         registry.observe(key,samples[:count],"H"*count)
         hashes.append(registry.rows[key][0])
     registry.write(folder/registry.basename)
     for name,i in (("transition-41.tsv",1),("transition-fp-narrowing.tsv",2),
-                   ("transition-fp-rounding.tsv",3),("transition-fp-rmode.tsv",4)):
+                   ("transition-fp-rounding.tsv",3),("transition-fp-rmode.tsv",4),
+                   ("transition-fp-flush.tsv",5)):
         (folder/name).write_text(f"fp-convert\t{mode}\t{key}\t{i}\t1\t{hashes[i-1]}\t{hashes[i]}\n")
     checked=Registry("fp-convert",mode,folder)
     assert checked.transition[key]==({1},hashes[0],hashes[1])
     assert checked.narrow_transition[key]==({2},hashes[1],hashes[2])
     assert checked.rounding_transition[key]==({3},hashes[2],hashes[3])
     assert checked.rmode_transition[key]==({4},hashes[3],hashes[4])
-    assert checked.observe(key,samples,"HHHHH")=="known-failure"
+    assert checked.flush_transition[key]==({5},hashes[4],hashes[5])
+    assert checked.observe(key,samples,"H"*6)=="known-failure"
     for stage,table in ((1,checked.transition),(2,checked.narrow_transition),
-                        (3,checked.rounding_transition),(4,checked.rmode_transition)):
+                        (3,checked.rounding_transition),(4,checked.rmode_transition),
+                        (5,checked.flush_transition)):
         checked.confirm_transition(key,samples,stage,table,end=stage+1)
         broken={key:({stage},"f"*64,hashes[stage])}
         try: checked.confirm_transition(key,samples,stage,broken,end=stage+1)
         except ValueError as exc: assert "fingerprint" in str(exc)
         else: raise AssertionError(f"incorrect pre-stage-{stage} fingerprint was accepted")
-print("Historical, narrowing, rounding and rounding-mode fixed-input transition audits are independent.")
+print("Historical, narrowing, rounding, rounding-mode and flush-to-zero fixed-input transition audits are independent.")
 
 
 # Exact source bit boundaries for scalar FP conversions. The old fixed prefix
@@ -401,10 +420,85 @@ for word,asm,width,centers,last in (
         assert len(added)==len(expected) and len(got)<=fp.MAX_INPUTS
         assert all(val(b,"FPCR")==0 and val(b,"FPSR")==0 for b in added)
         assert {val(b,"V1",width//8) for b in added}==expected
-        modes=got[entry["rmode_fixed_start"]:end]
+        modes=got[entry["rmode_fixed_start"]:entry.get("flush_fixed_start",end)]
         assert len(modes)==3*len(expected)+4*len(ends)
         assert all(val(b,"FPSR")==val(b,"NZCV")==0 for b in modes)
         assert {(val(b,"FPCR"),val(b,"V1",width//8)) for b in modes}=={
             (m<<22,v) for m in range(4) for v in (expected|ends if m else ends)}
         assert got[end:]==raw[len(fixed):]
 print("Scalar finite rounding boundaries under all four rounding modes and unchanged historical inputs validated.")
+
+# Results just below the smallest normal, with independent constants. The inputs come after
+# every older fixed one, for each lane, and are left out where a shared register prevents them.
+def flush_stage(owner,word,asm):
+    entry={"word":word,"key":word,"asm":asm,"form":asm.split()[0]}
+    for seed in (54017,19):
+        prior=owner.prior_seeds(entry,seed,0x600000,False,{},oracle.LAYOUT)
+        got=owner.seeds(entry,seed,0x600000,False,{},oracle.LAYOUT)
+        tail=owner.tail_inputs(seed,False)
+        fixed,end=len(prior)-tail,len(got)-tail
+        assert got[:fixed]==prior[:fixed] and got[end:]==prior[fixed:]
+        assert end+owner.tail_inputs(seed,True)<=owner.MAX_INPUTS
+    cases=got[entry.get("flush_fixed_start",end):end]
+    assert all(val(b,"FPSR")==val(b,"NZCV")==0 for b in cases)
+    return cases
+def seen(cases,size,*lanes):
+    return {(val(b,"FPCR"),*(val(b,r,size,lane) for r,lane in lanes)) for b in cases}
+fz=1<<24
+def expected_stage(below,exact):
+    return ({(fz|m<<22,*row) for m in range(4) for row in below}|
+            {(fz,*row) for row in exact}|{(0,*row) for row in below})
+for owner,word,asm,size,lanes in (
+        (fp,"1e220820","fmul s0, s1, s2",4,1),(fp,"1e628820","fnmul d0, d1, d2",8,1),
+        (fp,"5e22dc20","fmulx s0, s1, s2",4,1),(vector,"4e62dc20","fmulx v0.2d, v1.2d, v2.2d",8,2),
+        (vector,"6e22dc20","fmul v0.4s, v1.4s, v2.4s",4,4)):
+    s=1<<(8*size-1)
+    n,m,root=((0x20000001,0x1ffffffe,0x20000000) if size==4 else
+              (0x2000000000000001,0x1ffffffffffffffe,0x2000000000000000))
+    cases=flush_stage(owner,word,asm)
+    assert len(cases)==12
+    for lane in range(lanes):
+        assert seen(cases,size,("V1",lane),("V2",lane))==expected_stage(
+            {(n,m),(s|n,m)},{(root,root),(s|root,root)})
+for owner,word,asm,size,lanes,addend,element in (
+        (fp,"1f020c20","fmadd s0, s1, s2, s3",4,1,"V3",None),
+        (fp,"1f628c20","fnmsub d0, d1, d2, d3",8,1,"V3",None),
+        (vector,"4e62cc20","fmla v0.2d, v1.2d, v2.2d",8,2,"V0",None),
+        (vector,"0ea2cc20","fmls v0.2s, v1.2s, v2.2s",4,2,"V0",None),
+        (vector,"4fa25820","fmls v0.4s, v1.4s, v2.s[3]",4,4,"V0",3),
+        (fp,"5fc21820","fmla d0, d1, v2.d[1]",8,1,"V0",1)):
+    s=1<<(8*size-1); least=0x00800000 if size==4 else 0x0010000000000000
+    flip=0 if asm.startswith(("fmls","fnmsub")) else s
+    cases=flush_stage(owner,word,asm)
+    assert len(cases)==12
+    for lane in range(lanes):
+        assert seen(cases,size,(addend,lane),("V1",lane),("V2",lane if element is None else element))==(
+            expected_stage({(least,least^flip,least),(s|least,s^least^flip,least)},
+                           {(least,least,0),(s|least,s|least,0)}))
+for owner,word,asm,lanes in ((fp,"1e624020","fcvt s0, d1",1),
+                             (vector,"0e616820","fcvtn v0.2s, v1.2d",2),
+                             (vector,"4e616820","fcvtn2 v0.4s, v1.2d",2)):
+    cases=flush_stage(owner,word,asm)
+    assert len(cases)==22
+    for lane in range(lanes):
+        assert seen(cases,8,("V1",lane))==expected_stage(
+            {(s|x,) for x in (0x380fffffffffffff,0x380ffffff0000000) for s in (0,1<<63)},
+            {(0x3810000000000000,),(0xb810000000000000,)})
+# FRECPS has nothing to flush. A second rounding of 2 - n*m shows under RM and RZ.
+for owner,word,asm,size,n,m in (
+        (fp,"5e22fc20","frecps s0, s1, s2",4,0x3f800001,0x337ffffe),
+        (vector,"4e62fc20","frecps v0.2d, v1.2d, v2.2d",8,0x3ff0000000000001,0x3c9ffffffffffffe)):
+    assert [(val(b,"FPCR"),val(b,"V1",size),val(b,"V2",size)) for b in flush_stage(owner,word,asm)]==[
+        (mode<<22,n,m) for mode in range(4)]
+# Shared registers: no square gets there. The other lanes of an element form do, and an
+# addend that is also a factor takes the sign it needs.
+assert not flush_stage(fp,"1e208800","fnmul s0, s0, s0")
+assert not flush_stage(vector,"6e21dc20","fmul v0.4s, v1.4s, v1.4s")
+cases=flush_stage(vector,"4fa19020","fmul v0.4s, v1.4s, v1.s[1]")
+assert {val(b,"V1",4,1) for b in cases if val(b,"FPCR")!=fz}=={0x1ffffffe}
+for lane in (0,2,3):
+    assert {val(b,"V1",4,lane) for b in cases if val(b,"FPCR")==fz|(1<<22)}=={0x20000001,0xa0000001}
+assert seen(flush_stage(fp,"1f210420","fnmadd s0, s1, s1, s1"),4,("V1",0))=={
+    (control,0x80800000) for control in (0,*(fz|m<<22 for m in range(4)))}
+assert not flush_stage(fp,"1ee20820","fmul h0, h1, h2")  # FZ does not apply to FP16
+print("Flush-to-zero boundaries in every lane, controls without FZ and shared registers validated.")

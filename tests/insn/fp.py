@@ -422,7 +422,10 @@ def seeds(entry, seed, stack, weekly, symbols, layout):
         entry["rounding_fixed_start"] = end
         entry["rmode_fixed_start"] = end+len(added)
         added += rmode_cases(entry, prior[0], layout)
-    return prior[:end] + added + prior[end:]
+    flush = rounding_inputs.flush_cases(entry, prior[0], layout)
+    if flush:
+        entry["flush_fixed_start"] = end+len(added)
+    return prior[:end] + added + flush + prior[end:]
 
 
 def source_operands(entry, blob, layout):

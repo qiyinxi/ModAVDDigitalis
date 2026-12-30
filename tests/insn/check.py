@@ -556,6 +556,9 @@ def fp_value_result(expected,actual,blobs,entry,mode,seed,known,stack,tail,row,o
     for name in boundaries:
         if name in entry:
             row[name]=entry[name]
+    def stage_end(name):
+        later=boundaries[boundaries.index(name)+1:]
+        return next((entry[n] for n in later if n in entry),limit)
     try:
         ordered=[entry[name] for name in boundaries if name in entry]
         if ordered!=sorted(ordered) or any(not 0<=b<=limit for b in ordered):
@@ -563,29 +566,35 @@ def fp_value_result(expected,actual,blobs,entry,mode,seed,known,stack,tail,row,o
         if "added_fixed_start" in entry:
             # Independently validate the #41 or #59 archive on its own
             # fixed-input stage, even when later appends have more errors.
-            end=entry.get("narrow_fixed_start",entry.get("rounding_fixed_start",limit))
-            frozen.confirm_transition(key,wrong,entry["added_fixed_start"],end=end)
+            frozen.confirm_transition(key,wrong,entry["added_fixed_start"],end=stage_end("added_fixed_start"))
         if key in frozen.narrow_transition:
             if "narrow_fixed_start" not in entry:
                 raise ValueError(f"{key}: narrowing fixed-input boundary missing")
             frozen.confirm_transition(key,wrong,entry["narrow_fixed_start"],frozen.narrow_transition,
-                                      end=entry.get("rounding_fixed_start",limit))
+                                      end=stage_end("narrow_fixed_start"))
         if key in frozen.rounding_transition:
             if "rounding_fixed_start" not in entry:
                 raise ValueError(f"{key}: rounding fixed-input boundary missing")
             frozen.confirm_transition(key,wrong,entry["rounding_fixed_start"],frozen.rounding_transition,
-                                      end=entry.get("rmode_fixed_start",limit))
+                                      end=stage_end("rounding_fixed_start"))
         if key in frozen.rmode_transition:
             if "rmode_fixed_start" not in entry:
                 raise ValueError(f"{key}: rounding-mode fixed-input boundary missing")
-            frozen.confirm_transition(key,wrong,entry["rmode_fixed_start"],frozen.rmode_transition,end=limit)
+            frozen.confirm_transition(key,wrong,entry["rmode_fixed_start"],frozen.rmode_transition,
+                                      end=stage_end("rmode_fixed_start"))
+        if key in frozen.flush_transition:
+            if "flush_fixed_start" not in entry:
+                raise ValueError(f"{key}: flush-to-zero fixed-input boundary missing")
+            frozen.confirm_transition(key,wrong,entry["flush_fixed_start"],frozen.flush_transition,
+                                      end=stage_end("flush_fixed_start"))
     except ValueError as exc:
         row["status"]="failed"; row["error"]=str(exc); row["source"]=source
         if previous_cases: row["fp_registry_reference"]["exact"]=False
         print(f"{key}: {exc}",file=sys.stderr)
         return accepted  # preserve other independent results
     if verdict in ("failed","unexpected-pass"):
-        row["baseline_changes_start"]=entry.get("rmode_fixed_start",limit)
+        # The first stage that nothing has been registered for yet.
+        row["baseline_changes_start"]=entry.get("rmode_fixed_start",entry.get("flush_fixed_start",limit))
         row["baseline_changes"]=frozen.changes(key,wrong,paths,row["baseline_changes_start"])
     reviewed=frozen.reviewed_fields(key)
     novel=[w for w in extra if not {d["field"] for d in w["diffs"]} <= reviewed]

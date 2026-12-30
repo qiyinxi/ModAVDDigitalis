@@ -268,7 +268,7 @@ Together these registries record 2,440,503 wrong observations out of 17,278,440 
 
 ### Rounding-boundary follow-up
 
-The fixed inputs are ordered as the historical #41/#59 prefix, then #61's scalar narrowing additions (`narrow_fixed_start`), then the finite rounding boundaries (`rounding_fixed_start`), then the same boundaries under the other rounding modes (`rmode_fixed_start`), with the seed-dependent tail last. `transition-41.tsv` / `transition-vector-default.tsv`, `transition-fp-narrowing.tsv`, `transition-fp-rounding.tsv` and `transition-fp-rmode.tsv` are never merged into one audit. A stage is checked on its own input prefix (excluding later appends), and the combined value/tier registry still requires exact agreement. The rounding transition table gains rows only after independently measured ARM/QEMU values agree and the translated result differs; no values are registered in advance.
+The fixed inputs are ordered as the historical #41/#59 prefix, then #61's scalar narrowing additions (`narrow_fixed_start`), then the finite rounding boundaries (`rounding_fixed_start`), then the same boundaries under the other rounding modes (`rmode_fixed_start`), then results just below the smallest normal (`flush_fixed_start`), with the seed-dependent tail last. `transition-41.tsv` / `transition-vector-default.tsv`, `transition-fp-narrowing.tsv`, `transition-fp-rounding.tsv`, `transition-fp-rmode.tsv` and `transition-fp-flush.tsv` are never merged into one audit. A stage is checked on its own input prefix (excluding later appends), and the combined value/tier registry still requires exact agreement. The rounding transition table gains rows only after independently measured ARM/QEMU values agree and the translated result differs; no values are registered in advance.
 
 #### Boundaries under the other rounding modes
 
@@ -280,6 +280,27 @@ Nothing is registered in advance, so the first run fails for every test that has
 2. In `fp-baseline-transition.jsonl`, every line must have only `new-input errors`. Any other class is a change to an old input and needs its own explanation.
 3. Decode the candidates `<category>--<mode>.json` in the `insn-results-*` artifacts. On the new cases, a difference in a field other than FPSR is a wrong value. Fix it if possible and measure again.
 4. Copy the remaining candidates here unchanged. For each changed row, add a line to `transition-fp-rmode.tsv` with the columns of `transition-fp-rounding.tsv`: the new case ranges and their count, the fingerprint of the old row (`-` if there was none) and of the new one. If errors on old inputs of that row also changed in the same run, use the fingerprint of its remaining errors before `rmode_fixed_start` instead of the old one. The next run rebuilds the old fingerprint from the input bytes.
+
+#### Results just below the smallest normal
+
+With FPCR.FZ set, Arm flushes a result below the smallest normal before rounding, x86 after it. They differ if the exact result is just below the smallest normal and rounds up to it: Arm returns zero and sets UFC alone. That happens in round-to-nearest within the last 2^-25 (S) or 2^-54 (D) of the smallest normal, and more widely in the mode that rounds away from zero. Random inputs do not get there, and `tiny * (one-1)` of the older inputs is exact. All tiers can agree on the wrong answer.
+
+The inputs from `flush_fixed_start` are such results, of both signs and in every lane, under FZ with the four rounding modes:
+
+| Instructions, S and D | Inputs |
+|---|---|
+| FMUL, FNMUL, FMULX | (1 + u) \* (1 - u) \* the smallest normal |
+| FMADD, FMSUB, FNMADD, FNMSUB, FMLA, FMLS | the smallest normal minus its square |
+| FCVT Sd, Dn and FCVTN, FCVTN2 to S | the last FP64 number below the smallest FP32 normal, and the last tie |
+
+Two controls follow: an exact result of the smallest normal with FZ (not flushed), and the first inputs again with FPCR=0. FP16 is left out, FZ does not apply to it. That is 12 inputs for a test, 22 for a conversion. FRECPS gets four inputs instead: 2 - n\*m just above a tie, in the four rounding modes without FZ, where a second rounding would show.
+
+A register used twice has one value:
+
+- A square is never in that interval, so FMUL and FNMUL with Rn = Rm get no new inputs (five tests). In a form by element, the lane that is squared is not a boundary case and the other lanes are.
+- For a multiply-add whose addend is also a factor, or whose factors are the same register, the signs are chosen so that at least one lane gets there. Some of these have one sign only, and no exact control.
+
+Nothing is registered in advance. Register the errors as described above, with `transition-fp-flush.tsv` and `flush_fixed_start`. A conversion has both stages: if its row changed in both, `transition-fp-rmode.tsv` ends with the fingerprint of the errors before `flush_fixed_start`, and `transition-fp-flush.tsv` starts with it.
 
 #### Measured finite rounding-boundary extension
 
