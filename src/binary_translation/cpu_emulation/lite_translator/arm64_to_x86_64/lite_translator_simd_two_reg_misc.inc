@@ -80,6 +80,27 @@
     as_.Bind(done);
   }
 
+  // FP64 to FP32: with FPCR.FZ Arm flushes a tiny result before rounding, x86 after it. The
+  // interpreter takes such an input, unless it is zero. Without FZ this is one test.
+  void EmitNarrowFlushExit(uint8_t rn, int lanes) {
+    auto* exit = as_.MakeLabel();
+    auto* done = as_.MakeLabel();
+    as_.Testb({.base = as_.rbp, .disp = offsetof(ThreadState, cpu.cached_fpcr) + 3}, int8_t{1});
+    as_.Jcc(Condition::kZero, *done);
+    for (int lane = 0; lane < lanes; ++lane) {
+      auto* next = as_.MakeLabel();
+      as_.Movq(as_.rax, {.base = as_.rbp, .disp = VRegOffset(rn) + 8 * lane});
+      as_.Addq(as_.rax, as_.rax);
+      as_.Jcc(Condition::kZero, *next);
+      as_.Shrq(as_.rax, int8_t{53});
+      as_.Cmpl(as_.rax, int32_t{fcvtxn::kFirst});
+      as_.Jcc(Condition::kBelow, *exit);
+      as_.Bind(next);
+    }
+    as_.Bind(done);
+    AddRecoveryExit(exit, /*interpret=*/true);
+  }
+
   void AdvSimdTwoRegMiscLowering(const Decoder::AdvSimdTwoRegMiscArgs& args) {
     // JIT for CMEQZ (cmeq Vd, Vn, #0) used by the
     // dynamic linker's calculate_gnu_hash_neon. Other opcodes fall
@@ -373,6 +394,7 @@
         }
         SimdRegister xn = AllocTempSimdReg();
         if (!success()) return;
+        EmitNarrowFlushExit(args.rn, /*lanes=*/2);
         as_.Movdqu(xn, {.base = Assembler::rbp, .disp = vn_off});
         as_.Cvtpd2ps(xn, xn);
         if (!args.q) {

@@ -334,9 +334,15 @@ TEST(DigitalisBench, FpSlowPaths) {
   RunFpLoop("fcvtn", 0x0e216823);
   RunFpLoop("fcvtn2", 0x4e216823);
   RunFpLoop("fcvtn fz", 0x0e216823, kNormal, /*flush=*/true);
+  RunFpLoop("fcvt-sd", 0x1e624023);
+  RunFpLoop("fcvt-sd fz", 0x1e624023, kNormal, /*flush=*/true);
+  RunFpLoop("fcvtn-2s", 0x0e616823);
+  RunFpLoop("fcvtn-2s fz", 0x0e616823, kNormal, /*flush=*/true);
   RunFpLoop("fmla-4s (control)", 0x4e22cc23);
   RunFpLoop("fmls-4s", 0x4ea2cc23);
   RunFpLoop("fmls-4s fz", 0x4ea2cc23, kNormal, /*flush=*/true);
+  RunFpLoop("fmla-2s (control)", 0x0e22cc23);
+  RunFpLoop("fmls-2s", 0x0ea2cc23);
   RunFpLoop("fmsub-s (control)", 0x1f028c23);
   RunFpLoop("fnmsub-s", 0x1f228c23);
   RunFpLoop("fnmsub-d", 0x1f628c23);

@@ -437,6 +437,7 @@
       SimdRegister xmm_src = AllocTempSimdReg();
       SimdRegister xmm_dst = AllocTempSimdReg();
       if (!success()) { return; }
+      EmitNarrowFlushExit(args.rn, /*lanes=*/1);
       as_.Movsd(xmm_src, {.base = Assembler::rbp, .disp = src_offset});
       as_.Pxor(xmm_dst, xmm_dst);
       as_.Cvtsd2ss(xmm_dst, xmm_src);

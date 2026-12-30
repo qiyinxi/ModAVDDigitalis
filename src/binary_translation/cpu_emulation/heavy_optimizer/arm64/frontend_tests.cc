@@ -8635,7 +8635,10 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushBeforeRounding) {
       0x1f628842u,  // fnmsub d2, d2, d2, d2
       0x4ea4cc84u,  // fmls v4.4s, v4.4s, v4.4s
       0x4f8658c6u,  // fmls v6.4s, v6.4s, v6.s[2]
+      0x0ea8cd08u,  // fmls v8.2s, v8.2s, v8.2s
+      0x0f8a594au,  // fmls v10.2s, v10.2s, v10.s[2]
   };
+  constexpr unsigned kInsns = std::size(code);
   const GuestAddr pc = ToGuestAddr(code);
   const GuestAddr end = pc + sizeof(code);
   for (int tier : {0, 1, 2}) {
@@ -8648,11 +8651,13 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushBeforeRounding) {
     SetV128(&state_, 2, 0x0010000000000000ull, ~uint64_t{0});
     SetV128(&state_, 4, kPair, kPair);
     SetV128(&state_, 6, kPair, kPair);
+    SetV128(&state_, 8, kPair, 0x7f8000017f800001ull);
+    SetV128(&state_, 10, kPair, kPair);
     const auto saved = _mm_getcsr();
     _mm_setcsr(HostMxcsrWithGuestFpcr(0x1f80, state_.cpu.cached_fpcr));
     bool ok = true;
     if (tier == 0) {
-      for (unsigned i = 0; i < 4; ++i) InterpretInsn(&state_);
+      for (unsigned i = 0; i < kInsns; ++i) InterpretInsn(&state_);
     } else if (tier == 1) {
       MachineCode mc;
       auto [success, stop] =
@@ -8665,7 +8670,7 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushBeforeRounding) {
       }
     } else {
       // Heavy leaves the region behind each of these.
-      for (unsigned i = 1; i <= 4; ++i) {
+      for (unsigned i = 1; i <= kInsns; ++i) {
         ok = ok && RunOneInstruction(&state_, pc + 4 * i) && state_.cpu.insn_addr == pc + 4 * i;
       }
     }
@@ -8676,12 +8681,157 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushBeforeRounding) {
     EXPECT_EQ(VLo64(&state_, 2), 0x8000000000000000ull);
     EXPECT_EQ(VLo64(&state_, 4), 0u);
     EXPECT_EQ(VLo64(&state_, 6), 0u);
-    for (int reg : {0, 2, 4, 6}) EXPECT_EQ(VUpperHi64(&state_, reg), 0u);
+    EXPECT_EQ(VLo64(&state_, 8), 0u);
+    EXPECT_EQ(VLo64(&state_, 10), 0u);
+    for (int reg : {0, 2, 4, 6, 8, 10}) EXPECT_EQ(VUpperHi64(&state_, reg), 0u);
     EXPECT_EQ(fpsr, (1u << 27) | (1u << 3)) << tier;
   }
 }
 
-// With FZ, FNMSUB and FMLS .4S with a small addend leave the region for FmaFlush, but
+// With FZ a tiny FP64 input is flushed without IXC, also if it would round up to the smallest
+// normal FP32 number.
+TEST_F(Arm64HeavyOptimizerFrontendTest, NarrowToSingleFlushesBeforeRounding) {
+  constexpr uint32_t kFz = 1u << 24;
+  constexpr uint32_t kUp = 1u << 22;
+  constexpr uint32_t kDown = 2u << 22;
+  constexpr uint32_t kSticky = 1u << 27;
+  constexpr uint64_t kSNaN = 0x7ff0000000000001;
+  struct Case {
+    uint32_t insn;
+    uint32_t fpcr;
+    uint64_t lo;
+    uint64_t hi;
+    uint64_t expected_lo;
+    uint64_t expected_hi;
+    uint32_t flags;
+  };
+  static constexpr Case kCases[] = {
+      // FCVT S1, D1. The inactive sNaN must never signal.
+      {0x1e624021, kFz, 0x380fffffffffffff, kSNaN, 0, 0, 8},
+      {0x1e624021, kFz, 0x380ffffff0000000, kSNaN, 0, 0, 8},
+      {0x1e624021, kFz | kUp, 0x380fffffffffffff, kSNaN, 0, 0, 8},
+      {0x1e624021, kFz | kDown, 0xb80fffffffffffff, kSNaN, 0x80000000, 0, 8},
+      {0x1e624021, kFz, 0x0010000000000000, kSNaN, 0, 0, 8},
+      {0x1e624021, kFz, 1, kSNaN, 0, 0, 128},
+      {0x1e624021, kFz, 0x8000000000000000, kSNaN, 0x80000000, 0, 0},
+      {0x1e624021, kFz, 0x3810000000000000, kSNaN, 0x00800000, 0, 0},
+      {0x1e624021, kFz, 0x3ff0000000000001, kSNaN, 0x3f800000, 0, 16},
+      {0x1e624021, kDown, 0x380fffffffffffff, kSNaN, 0x007fffff, 0, 24},
+      // FCVTN V1.2S, V1.2D and FCVTN2 V1.4S, V1.2D.
+      {0x0e616821, kFz, 0x380fffffffffffff, 0xb80fffffffffffff, 0x8000000000000000, 0, 8},
+      {0x0e616821, kFz, 0x3ff0000000000000, 0x380fffffffffffff, 0x3f800000, 0, 8},
+      {0x0e616821, kFz, 0x380fffffffffffff, kSNaN, 0x7fc0000000000000, 0, 9},
+      {0x0e616821, kFz, 0, 0x8000000000000000, 0x8000000000000000, 0, 0},
+      {0x4e616821, kFz, 0xb80fffffffffffff, 0x3810000000000000,
+       0xb80fffffffffffff, 0x0080000080000000, 8},
+  };
+  for (const auto& c : kCases) {
+    for (int tier = 0; tier < 3; ++tier) {
+      SCOPED_TRACE(::testing::Message() << "tier=" << tier << " insn=" << std::hex << c.insn
+                                        << " lo=" << c.lo << " hi=" << c.hi);
+      const GuestAddr pc = ToGuestAddr(&c.insn);
+      state_.cpu.insn_addr = pc;
+      state_.cpu.cached_fpcr = c.fpcr;
+      state_.cpu.emulated_fpsr = kSticky;
+      SetV128(&state_, 1, c.lo, c.hi);
+      const auto saved = _mm_getcsr();
+      _mm_setcsr(HostMxcsrWithGuestFpcr(0x1f80, c.fpcr));
+      bool ok = true;
+      if (tier == 0) {
+        InterpretInsn(&state_);
+      } else if (tier == 1) {
+        MachineCode mc;
+        auto [success, stop] =
+            TryLiteTranslateRegion(pc, &mc, {.end_pc = pc + 4, .allow_dispatch = false});
+        ok = success && stop == pc + 4;
+        if (ok) {
+          TranslationCache::GetInstance()->InvalidateGuestRange(pc, stop + 4);
+          ScopedExecRegion exec(&mc);
+          TestingRunGeneratedCode(&state_, exec.get(), stop);
+        }
+      } else {
+        ok = RunOneInstruction(&state_, pc + 4);
+      }
+      const uint32_t flags = state_.cpu.emulated_fpsr | GetHostFpsrFlags();
+      _mm_setcsr(saved);
+      ASSERT_TRUE(ok);
+      EXPECT_EQ(state_.cpu.insn_addr, pc + 4);
+      EXPECT_EQ(VLo64(&state_, 1), c.expected_lo);
+      EXPECT_EQ(VUpperHi64(&state_, 1), c.expected_hi);
+      EXPECT_EQ(flags, kSticky | c.flags);
+    }
+  }
+}
+
+// The same for products and FP64 multiply-adds. The translators do not check these: that
+// would cost every multiplication a test of FPCR.
+TEST_F(Arm64HeavyOptimizerFrontendTest, InterpreterFlushesProductsBeforeRounding) {
+  constexpr uint32_t kFz = 1u << 24;
+  constexpr uint32_t kUp = 1u << 22;
+  constexpr uint32_t kDown = 2u << 22;
+  constexpr uint32_t kSticky = 1u << 27;
+  constexpr uint64_t kMin = 0x0010000000000000;
+  constexpr uint64_t kNegativeMin = 0x8010000000000000;
+  constexpr uint64_t kNegativeZero = 0x8000000000000000;
+  struct Case {
+    uint32_t insn;
+    uint32_t fpcr;
+    uint64_t n;
+    uint64_t m;
+    uint64_t a;  // In V0 and V3.
+    uint64_t expected;
+    uint32_t flags;
+  };
+  static constexpr Case kCases[] = {
+      {0x1e220820, kFz, 0x20000001, 0x1ffffffe, 0, 0, 8},                 // fmul s0, s1, s2
+      {0x1e220820, kFz | kUp, 0x20000001, 0x1ffffffe, 0, 0, 8},
+      {0x1e220820, kFz | kDown, 0xa0000001, 0x1ffffffe, 0, 0x80000000, 8},
+      {0x1e220820, kFz, 0x10000000, 0x10000000, 0, 0, 8},
+      {0x1e220820, kFz, 0x20000000, 0x20000000, 0, 0x00800000, 0},
+      {0x1e220820, kFz, 1, 0x1ffffffe, 0, 0, 128},
+      {0x1e220820, kDown, 0x20000001, 0x1ffffffe, 0, 0x007fffff, 24},
+      {0x1e228820, kFz, 0x20000001, 0x1ffffffe, 0, 0x80000000, 8},        // fnmul s0, s1, s2
+      {0x5e22dc20, kFz, 0x20000001, 0x1ffffffe, 0, 0, 8},                 // fmulx s0, s1, s2
+      {0x6e22dc20, kFz, 0xa000000120000001, 0x1ffffffe1ffffffe, 0,        // fmul v0.4s
+       kNegativeZero, 8},
+      {0x1e620820, kFz, 0x2000000000000001, 0x1ffffffffffffffe, 0, 0, 8},  // fmul d0, d1, d2
+      {0x1e620820, kFz, 0x2000000000000000, 0x2000000000000000, 0, kMin, 0},
+      {0x4fc29020, kFz, 0xa000000000000001, 0x1ffffffffffffffe, 0,        // fmul v0.2d, v2.d[0]
+       kNegativeZero, 8},
+      {0x1f420c20, kFz, kMin, kMin, kNegativeMin, kNegativeZero, 8},      // fmadd d0, d1, d2, d3
+      {0x1f420c20, kFz, kMin, 0, kNegativeMin, kNegativeMin, 0},
+      {0x1f428c20, kFz | kUp, kMin, kMin, kMin, 0, 8},                    // fmsub d0, d1, d2, d3
+      {0x1f620c20, kFz, kMin, kMin, kNegativeMin, 0, 8},                  // fnmadd d0, d1, d2, d3
+      {0x1f628c20, kFz, kMin, kMin, kMin, kNegativeZero, 8},              // fnmsub d0, d1, d2, d3
+      {0x4e62cc20, kFz, kMin, kMin, kNegativeMin, kNegativeZero, 8},      // fmla v0.2d
+      {0x4ee2cc20, kFz, kMin, kMin, kMin, 0, 8},                          // fmls v0.2d
+      // frecps s0, s1, s2. Nothing tiny, but it has to round once, and in this direction.
+      {0x5e22fc20, kDown, 0x3f800001, 0x337ffffe, 0, 0x3fffffff, 16},
+      {0x5e22fc20, 0, 0x3f800001, 0x337ffffe, 0, 0x40000000, 16},
+  };
+  for (const auto& c : kCases) {
+    SCOPED_TRACE(::testing::Message() << std::hex << c.insn << " fpcr=" << c.fpcr << " n=" << c.n);
+    state_.cpu.insn_addr = ToGuestAddr(&c.insn);
+    state_.cpu.cached_fpcr = c.fpcr;
+    state_.cpu.emulated_fpsr = kSticky;
+    SetV128(&state_, 0, c.a, c.a);
+    SetV128(&state_, 1, c.n, c.n);
+    SetV128(&state_, 2, c.m, c.m);
+    SetV128(&state_, 3, c.a, c.a);
+    const auto saved = _mm_getcsr();
+    _mm_setcsr(HostMxcsrWithGuestFpcr(0x1f80, c.fpcr));
+    InterpretInsn(&state_);
+    const uint32_t flags = state_.cpu.emulated_fpsr | GetHostFpsrFlags();
+    _mm_setcsr(saved);
+    // The vector forms here have two halves with the same values.
+    const bool q = c.insn >> 28 == 4 || c.insn >> 28 == 6;
+    EXPECT_EQ(VLo64(&state_, 0), c.expected);
+    EXPECT_EQ(VUpperHi64(&state_, 0), q ? c.expected : 0);
+    EXPECT_EQ(flags, kSticky | c.flags);
+  }
+}
+
+// With FZ, FNMSUB and FMLS .2S/.4S with a small addend leave the region for FmaFlush, but
 // only if a product or a sum may be tiny. Zero is the most common small addend.
 TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushLeavesRegionOnlyForSmallInputs) {
   if (!host_platform::kHasFMA) GTEST_SKIP() << "host lacks FMA";
@@ -8696,6 +8846,7 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushLeavesRegionOnlyForSmallInputs) 
       {0x1f628c20, kFnmsubD, 3, false},  // FNMSUB D0, D1, D2, D3
       {0x4ea2cc20, kFmls4S, 0, false},   // FMLS V0.4S, V1.4S, V2.4S
       {0x4f825020, kFmls4S, 0, true},    // FMLS V0.4S, V1.4S, V2.S[0]
+      {0x0ea2cc20, kFmls2S, 0, false},   // FMLS V0.2S, V1.2S, V2.2S
   };
   // The last addend is the largest one that needs a look at the factors.
   static constexpr uint64_t kSingleAddends[] = {0, 1u << 31, 1, 0x00800000, 0x1fffffff};
@@ -8729,7 +8880,7 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushLeavesRegionOnlyForSmallInputs) 
     };
     auto check = [&](uint64_t a, uint64_t x, uint64_t y, unsigned lane, uint32_t fpcr) {
       auto vector = [&](uint64_t bits, uint32_t other) {
-        if (form.kind != kFmls4S) return __uint128_t{bits};
+        if (form.kind < kFmls4S) return __uint128_t{bits};
         __uint128_t result = 0;
         for (unsigned i = 0; i < 4; ++i) {
           result |= __uint128_t{i == lane ? static_cast<uint32_t>(bits) : other} << (32 * i);
@@ -8779,7 +8930,7 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FmaFlushLeavesRegionOnlyForSmallInputs) 
       for (uint64_t a : addends) {
         for (uint64_t x : factors) {
           for (uint64_t y : factors) {
-            lane = (lane + 1) % 4;
+            lane = (lane + 1) % (form.kind == kFmls2S ? 2 : 4);
             for (uint32_t mode = 0; mode < 8; ++mode) {
               SCOPED_TRACE(::testing::Message() << std::hex << form.insn << " a=" << a << " x=" << x
                                                 << " y=" << y << " mode=" << mode);
@@ -8828,11 +8979,13 @@ TEST_F(Arm64HeavyOptimizerFrontendTest, FpSlowPathsDoNotBlockLoopOptimizer) {
   // FCVTAS and FCVTAU from S1 and D1, to W3 and X3, S3 and D3.
   check({0x1e240023, 0x1e250023, 0x9e240023, 0x9e250023, 0x1e640023, 0x1e650023,
          0x9e640023, 0x9e650023, 0x5e21c823, 0x7e21c823, 0x5e61c823, 0x7e61c823});
+  check({0x1e624023, 0x0e616823, 0x4e616823});  // FCVT S3, D1, FCVTN and FCVTN2
   if (host_platform::kHasF16C) {
     check({0x1e23c023, 0x0e216823, 0x4e216823});  // FCVT H3, S1, FCVTN and FCVTN2
   }
   if (host_platform::kHasFMA) {
     check({0x1f228c20, 0x1f628c20, 0x4ea2cc20, 0x4f825020});  // FNMSUB S and D, FMLS .4S
+    check({0x0ea2cc20, 0x0f825020});                          // FMLS .2S
   }
 }
 

@@ -3587,13 +3587,7 @@ class Interpreter {
       memcpy(&fm, &state_->cpu.v[rm], 8);
       memcpy(&fa, &state_->cpu.v[ra], 8);
       FpCheckFlushedInputs({fn, fm, fa});
-      double result;
-      if (o1 && o0 && (state_->cpu.cached_fpcr & (1u << 24)) &&
-          !(std::bit_cast<uint64_t>(fa) & (uint64_t{kFmaDoubleLarge} << 32))) {
-        result = FcmlaDouble(-fa, fn, fm);
-      } else {
-        result = FpMulAdd(o1 ? -fa : fa, o0 != o1 ? -fn : fn, fm);
-      }
+      double result = FpMulAdd(o1 ? -fa : fa, o0 != o1 ? -fn : fn, fm);
       state_->cpu.v[rd] = 0;
       memcpy(&state_->cpu.v[rd], &result, 8);
     } else {
@@ -5139,7 +5133,7 @@ class Interpreter {
             switch (args.opcode) {
               case Decoder::AdvSimdThreeSameOpcode::kFaddV: r = FpNaNResult(a + b, {a, b}); break;
               case Decoder::AdvSimdThreeSameOpcode::kFsubV: r = FpNaNResult(a - b, {a, b}); break;
-              case Decoder::AdvSimdThreeSameOpcode::kFmulV: r = FpNaNResult(a * b, {a, b}); break;
+              case Decoder::AdvSimdThreeSameOpcode::kFmulV: r = FpNaNResult(FpMul(a, b), {a, b}); break;
               case Decoder::AdvSimdThreeSameOpcode::kFmulxV:
                 r = FmulxScalar<double>(a, b); break;
               // FMLA/FMLS are FUSED multiply-add (single rounding) per the ARM
@@ -5196,7 +5190,7 @@ class Interpreter {
             switch (args.opcode) {
               case Decoder::AdvSimdThreeSameOpcode::kFaddV: r = FpNaNResult(a + b, {a, b}); break;
               case Decoder::AdvSimdThreeSameOpcode::kFsubV: r = FpNaNResult(a - b, {a, b}); break;
-              case Decoder::AdvSimdThreeSameOpcode::kFmulV: r = FpNaNResult(a * b, {a, b}); break;
+              case Decoder::AdvSimdThreeSameOpcode::kFmulV: r = FpNaNResult(FpMul(a, b), {a, b}); break;
               case Decoder::AdvSimdThreeSameOpcode::kFmulxV:
                 r = FmulxScalar<float>(a, b); break;
               // FUSED multiply-add (single rounding) per the ARM ARM — std::fma,
@@ -5402,7 +5396,7 @@ class Interpreter {
           result = FpNaNResult(FpSqrt(src), {src});
           break;
         case 0b000100: {  // FCVT Sd, Dn (double -> single)
-          float f = static_cast<float>(src);
+          float f = FpNarrow(src);
           state_->cpu.v[args.rd] = 0;
           memcpy(&state_->cpu.v[args.rd], &f, 4);
           return;
@@ -5526,7 +5520,7 @@ class Interpreter {
       float result;
 
       switch (opcode) {
-        case 0b0000: result = FpNaNResult(src_n * src_m, {src_n, src_m}); break;  // FMUL
+        case 0b0000: result = FpNaNResult(FpMul(src_n, src_m), {src_n, src_m}); break;  // FMUL
         case 0b0001: result = FpNaNResult(src_n / src_m, {src_n, src_m}); break;  // FDIV
         case 0b0010: result = FpNaNResult(src_n + src_m, {src_n, src_m}); break;  // FADD
         case 0b0011: result = FpNaNResult(src_n - src_m, {src_n, src_m}); break;  // FSUB
@@ -5537,7 +5531,7 @@ class Interpreter {
         case 0b0101: result = FminScalar<float>(src_n, src_m); break;    // FMIN
         case 0b0110: result = FmaxnmScalar<float>(src_n, src_m); break;  // FMAXNM
         case 0b0111: result = FminnmScalar<float>(src_n, src_m); break;  // FMINNM
-        case 0b1000: result = -FpNaNResult(src_n * src_m, {src_n, src_m}); break;  // FNMUL
+        case 0b1000: result = -FpNaNResult(FpMul(src_n, src_m), {src_n, src_m}); break;  // FNMUL
         default: Undefined(); return;
       }
 
@@ -5552,7 +5546,7 @@ class Interpreter {
       double result;
 
       switch (opcode) {
-        case 0b0000: result = FpNaNResult(src_n * src_m, {src_n, src_m}); break;  // FMUL
+        case 0b0000: result = FpNaNResult(FpMul(src_n, src_m), {src_n, src_m}); break;  // FMUL
         case 0b0001: result = FpNaNResult(src_n / src_m, {src_n, src_m}); break;  // FDIV
         case 0b0010: result = FpNaNResult(src_n + src_m, {src_n, src_m}); break;  // FADD
         case 0b0011: result = FpNaNResult(src_n - src_m, {src_n, src_m}); break;  // FSUB
@@ -5561,7 +5555,7 @@ class Interpreter {
         case 0b0101: result = FminScalar<double>(src_n, src_m); break;    // FMIN
         case 0b0110: result = FmaxnmScalar<double>(src_n, src_m); break;  // FMAXNM
         case 0b0111: result = FminnmScalar<double>(src_n, src_m); break;  // FMINNM
-        case 0b1000: result = -FpNaNResult(src_n * src_m, {src_n, src_m}); break;  // FNMUL
+        case 0b1000: result = -FpNaNResult(FpMul(src_n, src_m), {src_n, src_m}); break;  // FNMUL
         default: Undefined(); return;
       }
 
@@ -7692,7 +7686,7 @@ class Interpreter {
           for (uint8_t i = 0; i < 2; i++) {
             double d;
             memcpy(&d, reinterpret_cast<const uint8_t*>(&src) + i * 8, 8);
-            float f = static_cast<float>(d);
+            float f = FpNarrow(d);
             memcpy(reinterpret_cast<uint8_t*>(&result) + dst_off + i * 4, &f, 4);
           }
         } else if (args.size == 0b00) {
@@ -8090,7 +8084,7 @@ class Interpreter {
             break;
           }
           case Decoder::AdvSimdVecXIdxOpcode::kFmul: {
-            float r = FpNaNResult(src * indexed, {src, indexed});
+            float r = FpNaNResult(FpMul(src, indexed), {src, indexed});
             memcpy(reinterpret_cast<uint8_t*>(&result) + i * 4, &r, 4);
             break;
           }
@@ -8130,7 +8124,7 @@ class Interpreter {
             break;
           }
           case Decoder::AdvSimdVecXIdxOpcode::kFmul: {
-            double r = FpNaNResult(src * indexed, {src, indexed});
+            double r = FpNaNResult(FpMul(src, indexed), {src, indexed});
             memcpy(reinterpret_cast<uint8_t*>(&result) + i * 8, &r, 8);
             break;
           }
@@ -8330,7 +8324,7 @@ class Interpreter {
           r = FmulxScalar<double>(n_lane, m_lane);
           break;
         case Op::kFmul:
-          r = FpNaNResult(n_lane * m_lane, {n_lane, m_lane});
+          r = FpNaNResult(FpMul(n_lane, m_lane), {n_lane, m_lane});
           break;
         case Op::kFmla:
         case Op::kFmls:
@@ -8355,7 +8349,7 @@ class Interpreter {
           r = FmulxScalar<float>(n_lane, m_lane);
           break;
         case Op::kFmul:
-          r = FpNaNResult(n_lane * m_lane, {n_lane, m_lane});
+          r = FpNaNResult(FpMul(n_lane, m_lane), {n_lane, m_lane});
           break;
         case Op::kFmla:
         case Op::kFmls:
@@ -9317,6 +9311,13 @@ class Interpreter {
       }
       return SpecialFmaSingle(op1, op2, addend);
 #endif
+    } else {
+      // With FPCR.FZ Arm flushes a tiny result before rounding, the host after it.
+      if ((state_->cpu.cached_fpcr & (1u << 24)) &&
+          !(std::bit_cast<uint64_t>(addend) & (uint64_t{kFmaDoubleLarge} << 32)) &&
+          std::isfinite(addend) && std::isfinite(op1) && std::isfinite(op2)) {
+        return FcmlaDouble(addend, op1, op2);
+      }
     }
     F r = HostFma(op1, op2, addend);
     if (r == r) return r;
@@ -9326,6 +9327,37 @@ class Interpreter {
       return FpProcessNaNs<F>({});
     }
     return FpProcessNaNs({addend, op1, op2});
+  }
+
+  // n * m in one rounding. With FPCR.FZ Arm flushes a tiny product before rounding, the host
+  // after it. Only exponents with a sum up to the bias can give one: such a product goes
+  // through the multiply-add, plus a zero of its own sign. A flushed input is a zero already.
+  template <typename F>
+  F FpMul(F n, F m) {
+    constexpr int kFracBits = sizeof(F) == 4 ? 23 : 52;
+    constexpr int kBias = sizeof(F) == 4 ? 127 : 1023;
+    if (state_->cpu.cached_fpcr & (1u << 24)) {
+      auto exponent = [](F x) {
+        return static_cast<int>(std::bit_cast<FpBitsOf<F>>(x) >> kFracBits) & (2 * kBias + 1);
+      };
+      const int en = exponent(n);
+      const int em = exponent(m);
+      if (en != 0 && em != 0 && en + em <= kBias) {
+        return FpMulAdd(std::signbit(n) != std::signbit(m) ? -F{0} : F{0}, n, m);
+      }
+    }
+    return n * m;
+  }
+
+  // FP64 to FP32, with the same difference for a tiny result.
+  float FpNarrow(double x) {
+    const uint64_t bits = std::bit_cast<uint64_t>(x);
+    const uint64_t magnitude = bits & (UINT64_MAX >> 1);
+    if ((state_->cpu.cached_fpcr & (1u << 24)) && magnitude != 0 &&
+        magnitude < (uint64_t{fcvtxn::kFirst} << 52)) {
+      return std::bit_cast<float>(fcvtxn::Narrow(state_, bits));
+    }
+    return static_cast<float>(x);
   }
 
   // Under FPCR.FZ Arm flushes denormal inputs and raises IDC; the host (DAZ) flushes silently.
@@ -9840,13 +9872,13 @@ class Interpreter {
   // a XOR sign of b), per ARM ARM C7.2.149 FMULX.  Standard FP NaN
   // propagation otherwise.
   template <typename FpType>
-  static FpType FmulxScalar(FpType a, FpType b) {
+  FpType FmulxScalar(FpType a, FpType b) {
     if ((a == FpType{0} && std::isinf(b)) ||
         (std::isinf(a) && b == FpType{0})) {
       bool neg = std::signbit(a) ^ std::signbit(b);
       return neg ? FpType{-2} : FpType{2};
     }
-    return a * b;
+    return FpMul(a, b);
   }
 
   // FRECPS scalar semantics: (2.0 - a*b), used as a Newton-Raphson refinement
@@ -9856,7 +9888,7 @@ class Interpreter {
   //     (unsigned — unlike FMULX which preserves XOR sign)
   //   - otherwise: FPRecipStepFused = FMA(-a, b, 2.0)  (single rounding)
   template <typename FpType>
-  static FpType FrecpsScalar(FpType a, FpType b) {
+  FpType FrecpsScalar(FpType a, FpType b) {
     if (std::isnan(a) || std::isnan(b)) {
       return std::numeric_limits<FpType>::quiet_NaN();
     }
@@ -9864,7 +9896,7 @@ class Interpreter {
         (std::isinf(a) && b == FpType{0})) {
       return FpType{2};
     }
-    return HostFma(-a, b, FpType{2});
+    return FpMulAdd(FpType{2}, -a, b);
   }
 
   // FPRSqrtStepFused negates the first operand before processing NaNs.

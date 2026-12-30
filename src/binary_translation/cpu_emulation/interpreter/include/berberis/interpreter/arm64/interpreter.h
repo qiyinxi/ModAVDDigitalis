@@ -54,7 +54,7 @@ void RunFmaSingle(ThreadState* state, uint32_t args);
 // 4 exponent bits to keep that common case in generated code.
 constexpr uint32_t kFmaDoubleLarge = 0x78000000u;
 using FmaVector = float __attribute__((vector_size(16)));
-enum FmaFlushKind : uint32_t { kFnmsubS, kFnmsubD, kFmls4S };
+enum FmaFlushKind : uint32_t { kFnmsubS, kFnmsubD, kFmls4S, kFmls2S };
 FmaVector FmaFlush(ThreadState*, uint32_t, FmaVector, FmaVector, FmaVector);
 void RunFnmsubDoubleFlush(ThreadState*, uint32_t);
 

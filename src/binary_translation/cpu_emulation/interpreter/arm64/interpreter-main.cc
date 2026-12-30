@@ -175,9 +175,10 @@ FmaVector FmaFlush(ThreadState* state, uint32_t kind, FmaVector a, FmaVector n, 
     }
     return std::bit_cast<FmaVector>(__uint128_t{std::bit_cast<uint64_t>(d)});
   }
-  const bool vector = kind == kFmls4S;
+  const bool vector = kind != kFnmsubS;
+  const int lanes = kind == kFmls4S ? 4 : kind == kFmls2S ? 2 : 1;
   FmaVector result{};
-  for (int i = 0; i < (vector ? 4 : 1); ++i) {
+  for (int i = 0; i < lanes; ++i) {
     float d = a[i], x = n[i], y = m[i];
     if (std::isfinite(d) && std::isfinite(x) && std::isfinite(y)) {
       d = fp.FiniteFmaSingle(vector ? -x : x, y, vector ? d : -d);

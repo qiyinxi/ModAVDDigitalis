@@ -587,8 +587,10 @@ class HeavyOptimizerFrontend {
   // Advanced SIMD (Args-struct forms).
   //
 
-  // FNMSUB or FMLS .4S. The result replaces the addend a.
+  // FNMSUB or FMLS .2S/.4S. The result replaces the addend a.
   void EmitFmaFlush(uint8_t rd, FpRegister a, FpRegister n, FpRegister m, uint32_t kind);
+  // For a conversion of one or two D lanes to S, before anything is written.
+  void EmitNarrowFlushExit(FpRegister src, int lanes);
   // One bit for each lane with a nonzero input below 2^-40 (S) or 2^-459 (D).
   // Only then can a fused multiply-add of the lane be tiny. For D this compares
   // the upper words only, so inputs from 0x233fffff80000001 on count as 2^-459.
