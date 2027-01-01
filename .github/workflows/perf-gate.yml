@@ -62,6 +62,10 @@ jobs:
           cp -r perf/base perf/again
           lscpu | sed -n 's/^Model name: *//p' | tee "$NAME.cpu"
           time python3 -I -B bench/gate/measure.py guests "$NAME.jsonl" base=perf/base/arm64-host-runner again=perf/again/arm64-host-runner new=perf/new/arm64-host-runner
+          if [[ ${{ matrix.machine }} == 1 ]]; then
+            sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 /data/local/tmp
+            python3 -B bench/gate/codesize.py guests "$NAME.sizes" base=perf/base/arm64-host-runner new=perf/new/arm64-host-runner > /dev/null
+          fi
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: 'perf-result-${{ inputs.tag }}-${{ matrix.machine }}', path: '${{ inputs.tag }}-*', if-no-files-found: error}
   judge:
@@ -80,4 +84,4 @@ jobs:
       - run: |
           tar xzf perf.tar.gz perf/waivers
           cat results/*.cpu | tee -a "$GITHUB_STEP_SUMMARY"
-          python3 -I -B -X utf8 bench/gate/judge.py results/*.jsonl --waivers perf/waivers --summary "$GITHUB_STEP_SUMMARY"
+          python3 -I -B -X utf8 bench/gate/judge.py results/*.jsonl --sizes results/*.sizes --waivers perf/waivers --summary "$GITHUB_STEP_SUMMARY"

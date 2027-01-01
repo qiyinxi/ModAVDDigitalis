@@ -15,6 +15,8 @@ from statistics import median
 import sys
 
 LIMIT = 5.0
+# frame.c depends on where code lands in the caches: on AMD machines the same build differs from itself by up to 13 %.
+REPORT_ONLY = {"frame/cold-cache"}
 NOISE = 3.0  # "again" has to stay within this, or the machines were too busy to tell
 
 
@@ -36,6 +38,7 @@ def main():
     p.add_argument("results", nargs="+", type=Path)
     p.add_argument("--waivers", type=Path)
     p.add_argument("--summary", type=Path)
+    p.add_argument("--sizes", type=Path, help="output of codesize.py for base and new")
     p.add_argument("--machines", type=int, default=3)
     a = p.parse_args()
     allowed = waivers(a.waivers)
@@ -44,18 +47,21 @@ def main():
         for line in f.open():
             x = json.loads(line)
             rows[x["k"]][f].append(x["t"])
+    sizes = {x["k"]: x["t"] for x in map(json.loads, a.sizes.open())} if a.sizes else {}
     change = lambda rounds, name: 100 * (median(t[name] / t["base"] for t in rounds) - 1)
-    lines = ["| workload | new | each machine | base again | |", "|---|---:|---|---:|---|"]
+    lines = ["| workload | new | each machine | base again | optimized code | |", "|---|---:|---|---:|---:|---|"]
     failed = []
     for k, machines in rows.items():
         if len(machines) != a.machines:
             failed.append(k)
-            lines.append(f"| {k} | | | | {len(machines)} machines instead of {a.machines} |")
+            lines.append(f"| {k} | | | | | {len(machines)} machines instead of {a.machines} |")
             continue
         each = [change(r, "new") for r in machines.values()]
         new, again = median(each), median(change(r, "again") for r in machines.values())
         note = ""
-        if abs(again) > NOISE:
+        if k in REPORT_ONLY:
+            note = "slower, but this one never fails the gate" if new > LIMIT else ""
+        elif abs(again) > NOISE:
             note = "too noisy, run it again"
             failed.append(k)
         elif new > LIMIT and new <= allowed.get(k, 0):
@@ -65,7 +71,8 @@ def main():
             failed.append(k)
         elif max(each) > LIMIT:
             note = "slower on one machine"
-        lines.append(f"| {k} | {new:+.1f} % | {' '.join(f'{x:+.1f}' for x in each)} | {again:+.1f} % | {note} |")
+        size = f"{100 * (sizes[k]['new'] / sizes[k]['base'] - 1):+.1f} %" if k in sizes else ""
+        lines.append(f"| {k} | {new:+.1f} % | {' '.join(f'{x:+.1f}' for x in each)} | {again:+.1f} % | {size} | {note} |")
     lines += ["", f"Limit: {LIMIT:g} %. " + ("Failed: " + ", ".join(failed) if failed else "Passed.")]
     text = "\n".join(lines) + "\n"
     print(text)

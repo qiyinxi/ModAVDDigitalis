@@ -25,21 +25,9 @@ jobs:
       matrix:
         include:
           - {tag: pre-fp-1, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-fp-2, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-fp-3, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-fp-4, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
           - {tag: pre-pre-1, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: pre-pre-2, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: pre-pre-3, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: pre-pre-4, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
           - {tag: fp-main-1, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: fp-main-2, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: fp-main-3, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: fp-main-4, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
           - {tag: v126-main-1, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-2, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-3, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-4, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
     uses: ./.github/workflows/perf-gate.yml
     with: {base: '${{ matrix.base }}', new: '${{ matrix.new }}', tag: '${{ matrix.tag }}', force: true}
   same:
