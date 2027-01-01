@@ -15,7 +15,7 @@ import sys
 GAME = "virtual list scalar_f32 physics matrix skin dict copy refcount vm sort lz audio f64 blend".split()
 REAL = "deflate inflate sqlite sha256 md5 aes curve crc libm qsort text string alloc jobs".split()
 CPU = "hdr alpha rgb565 fp32 fma integer".split()
-# The contended ones (shared counters, spin lock on two threads) swing by 25 % on these machines.
+# The contended ones (shared counters, spin lock on two threads) swing by up to 25 % on these machines.
 MC = [(s, 1) for s in "caxrlfgs"] + [(s, 2) for s in "caxrfg"]
 
 
@@ -72,8 +72,6 @@ def main():
         for r in range(a.rounds):
             cold = {}
             for group, command, parse in tasks(a.groups.split(","), a.trials):
-                if group == "frame" and r % 3:
-                    continue
                 times = {}
                 for name in random.sample(list(roots), len(roots)):
                     root = roots[name]
