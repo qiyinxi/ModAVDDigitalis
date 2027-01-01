@@ -7,7 +7,7 @@ free=(--target=aarch64-linux-android31 -fuse-ld=lld -O2 -ffreestanding -fno-buil
       -nostdlib -static -Wl,-e,_start -Wl,--build-id=none -mno-outline-atomics -mbranch-protection=none -w)
 for name in game frame mc; do clang "${free[@]}" "$here/$name.c" -o "$out/$name"; done
 clang "${free[@]}" -O3 -ffp-contract=off "$here/../workloads/cpu.c" -o "$out/cpu"
-# real.c has its own _start for Android; here glibc starts it. The libraries are Ubuntu's.
-gcc -O2 -static -w -fno-builtin -mno-outline-atomics -D_start=unused_start "$here/real.c" "$here/evp.c" \
+# glibc starts real.c. The libraries are Ubuntu's.
+gcc -O2 -static -w -fno-builtin -mno-outline-atomics "$here/real.c" "$here/evp.c" \
     -Dreal_main=main -lsqlite3 -lz -lcrypto -lm -lpthread -ldl -o "$out/real"
 (cd "$out" && sha256sum game frame mc cpu real)

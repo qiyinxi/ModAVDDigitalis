@@ -53,7 +53,9 @@ int real_main(int argc, char** argv) {
     for (int i = 0; i < trials; i++) { seed = 71; u64 s = now(); u32 r = K[k].f(); s = now() - s; if (i) NEED(r == h); h = r; int j = i; while (j && t[j - 1] > s) { t[j] = t[j - 1]; j--; } t[j] = s; }
     printf("%s %lu %lu %u\n", K[k].n, t[0], t[trials / 2], h); }
   fflush(0); exit(0); return 0; }
-#if defined(__aarch64__)
+#if !defined(__ANDROID__)
+// The C library starts it.
+#elif defined(__aarch64__)
 __asm__(".globl _start\n_start: ldr x0, [sp]\n add x1, sp, #8\n mov x2, sp\n and x2, x2, #-16\n mov sp, x2\n bl real_main\n");
 #else
 __asm__(".globl _start\n_start: mov (%rsp), %rdi\n lea 8(%rsp), %rsi\n and $-16, %rsp\n call real_main\n");

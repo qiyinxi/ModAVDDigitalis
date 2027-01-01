@@ -25,7 +25,7 @@ jobs:
       - env: {GH_TOKEN: '${{ github.token }}'}
         run: |
           set -euo pipefail
-          for p in v126:52970280475 pre:53065111222 fp:53113336789 main:53136824071; do
+          for p in v126:52946501502 pre:53065111222 fp:53113336789 main:53136824071; do
             mkdir -p runners/${p%%:*}; gh run download "${p##*:}" -R ModAVD/ModAVDDigitalis -n arm64-host-runner -D dl-${p%%:*}
             tar xzf dl-${p%%:*}/arm64-host-runner.tar.gz -C runners/${p%%:*} --strip-components=1
             (cd runners/${p%%:*} && sha256sum --quiet -c SHA256SUMS && sha256sum lib64/libberberis_arm64.so)
