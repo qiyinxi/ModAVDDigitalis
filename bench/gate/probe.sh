@@ -7,7 +7,7 @@ echo "== cpu"; lscpu | grep -E 'Model name|^CPU\(s\)|Hypervisor|L3|MHz'; uname -
 grep -o -w -E 'arch_perfmon|perfctr_core|perfmon_v2|rdpmc|bmi2|fma|avx512f' /proc/cpuinfo | sort | uniq -c
 ls -l /sys/bus/event_source/devices/; ls -l /dev/kvm
 echo "== perf"; sudo sysctl -w kernel.perf_event_paranoid=-1
-sudo apt-get -q -y install linux-tools-common "linux-tools-$(uname -r)" qemu-user valgrind >/dev/null 2>&1 || echo "apt failed $?"
+sudo apt-get -q update >/dev/null 2>&1; sudo apt-get -q -y install qemu-user valgrind >/dev/null 2>&1 || echo "apt failed $?"
 perf stat -e instructions:u,cycles:u,instructions,branches,cpu-clock,task-clock,page-faults true 2>&1
 perf list hw 2>&1 | head -20
 cat > pe.c <<'E'
