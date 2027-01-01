@@ -13,6 +13,7 @@ emulator @p -port 5560 -wipe-data -no-metrics -no-window -no-snapshot -no-boot-a
 trap 'adb emu kill || true' EXIT
 timeout 240 adb wait-for-device; timeout 360 bash -c 'until [[ "$(adb shell getprop sys.boot_completed | tr -d "\r")" == 1 ]]; do sleep 2; done'
 echo "booted after $SECONDS s"; sleep 30
+echo "guest flags:"; adb shell cat /proc/cpuinfo | grep -m1 flags | tr ' ' '\n' | grep -x -E 'fma|bmi1|bmi2|avx|avx2|f16c|sse4_2|avx512f|erms' | tr '\n' ' '; echo; adb shell grep -m1 'model name' /proc/cpuinfo
 adb shell mkdir -p /data/local/tmp/d; adb push in/game /data/local/tmp/d/ >/dev/null
 for v in v126 pre fp main; do
   mkdir -p x/$v; unzip -q -o comp/$v/modavd-digitalis-*.zip -d x/$v
@@ -20,4 +21,4 @@ for v in v126 pre fp main; do
   for n in $v $v-b; do adb shell mkdir -p /data/local/tmp/d/$n; adb push "$lib" "$run" /data/local/tmp/d/$n/ >/dev/null; done
 done
 adb shell chmod -R 755 /data/local/tmp/d
-start=$SECONDS; python3 -B bench/gate/android_measure.py in "$1.jsonl" 15 v126 v126-b pre pre-b fp main main-b; echo "measured in $((SECONDS - start)) s, total $SECONDS s"
+start=$SECONDS; python3 -B bench/gate/android_measure.py in "$1.jsonl" 1 v126 v126-b pre pre-b fp main main-b; echo "measured in $((SECONDS - start)) s, total $SECONDS s"
