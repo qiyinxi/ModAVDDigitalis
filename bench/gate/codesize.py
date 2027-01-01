@@ -14,7 +14,7 @@ from measure import GAME, REAL
 
 guests, out = Path(sys.argv[1]).resolve(), open(sys.argv[2], "w")
 roots = {n: Path(r).resolve() for n, r in (v.split("=", 1) for v in sys.argv[3:])}
-jobs = [("frame/all", ["frame", 3000, 0, 0, 3000])] + [(f"game/{k}", ["game", 3, k]) for k in GAME] + [(f"real/{k}", ["real", 3, k]) for k in REAL if k != "jobs"]
+jobs = [("frame/all", ["frame", 3000, 0, 0, 20000])] + [(f"game/{k}", ["game", 3, k]) for k in GAME] + [(f"real/{k}", ["real", 3, k]) for k in REAL if k != "jobs"]
 shown = 0
 for k, command in jobs:
     t, n = {}, {}

@@ -58,7 +58,7 @@ jobs:
           vs=$(for v in v126 pre fp main; do echo "$v=runners/$v"; done)
           time python3 -B bench/gate/codesize.py in count-size-${{ matrix.n }}.jsonl $vs
           # The idle part of frame.c is the same for both lengths: the difference is 2,000 x 3,000 calls.
-          for v in v126 pre fp main; do for w in 2000 4000; do
+          for v in v126 pre fp main; do for w in 20000 22000; do
             echo "FRAME $v $w $(BERBERIS_OPTIMIZER_THREAD=0 LD_LIBRARY_PATH=runners/$v/lib64 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null --smc-check=all runners/$v/bin/berberis_program_runner_arm64 in/frame 3000 0 0 $w 2>&1 | grep -o 'refs:.*')" & done; done; wait
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
