@@ -45,9 +45,6 @@ jobs:
         include:
           - {n: 1, thread: 0, repeat: 2}
           - {n: 2, thread: 0, repeat: 1}
-          - {n: 3, thread: 0, repeat: 1}
-          - {n: 4, thread: 1, repeat: 2}
-          - {n: 5, thread: 1, repeat: 1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -57,8 +54,12 @@ jobs:
           tar xzf in/runners.tar.gz; chmod +x in/*
           sudo apt-get -q update >/dev/null; sudo apt-get -q -y install valgrind >/dev/null
           lscpu | grep 'Model name' | sed 's/.*: *//' | tee count-${{ matrix.thread }}-${{ matrix.n }}.cpu
-          time python3 -B bench/gate/count.py in count-${{ matrix.thread }}-${{ matrix.n }}.jsonl $(for v in v126 pre fp main; do echo "$v=runners/$v"; done) \
-            --repeat ${{ matrix.repeat }} --optimizer-thread ${{ matrix.thread }}
+          sudo install -d -o "$(id -un)" -g "$(id -gn)" -m 0700 /data/local/tmp
+          vs=$(for v in v126 pre fp main; do echo "$v=runners/$v"; done)
+          time python3 -B bench/gate/codesize.py in count-size-${{ matrix.n }}.jsonl $vs
+          # The idle part of frame.c is the same for both lengths: the difference is 2,000 x 3,000 calls.
+          for v in v126 pre fp main; do for w in 2000 4000; do
+            echo "FRAME $v $w $(BERBERIS_OPTIMIZER_THREAD=0 LD_LIBRARY_PATH=runners/$v/lib64 valgrind --tool=cachegrind --cache-sim=no --cachegrind-out-file=/dev/null --smc-check=all runners/$v/bin/berberis_program_runner_arm64 in/frame 3000 0 0 $w 2>&1 | grep -o 'refs:.*')" & done; done; wait
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with: {name: 'count-${{ matrix.n }}', path: 'count-*'}
