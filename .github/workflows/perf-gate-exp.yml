@@ -1,7 +1,7 @@
-name: Perf gate experiment
+name: Perf gate Android experiment
 on:
   push:
-    branches: ['exp/perf-gate']
+    branches: ['exp/perf-gate-android']
 permissions: {}
 jobs:
   guests:
@@ -14,37 +14,39 @@ jobs:
       - run: |
           sudo apt-get -q update >/dev/null; sudo apt-get -q -y install clang lld libsqlite3-dev zlib1g-dev libssl-dev >/dev/null
           bash bench/gate/build.sh guests
+          ./guests/real 1; ./guests/game 1
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with: {name: perf-guests, path: guests/, if-no-files-found: error}
-  gate:
-    name: ${{ matrix.tag }}
-    needs: guests
-    permissions: {contents: read, actions: read}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {tag: pre-fp-1, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-fp-2, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-fp-3, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-fp-4, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 9861dcd2e005a564e91850af95337e6f33fa2767}
-          - {tag: pre-pre-1, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: pre-pre-2, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: pre-pre-3, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: pre-pre-4, base: 82e853a8f2b13de67fad678f066914d6cc52b4f1, new: 82e853a8f2b13de67fad678f066914d6cc52b4f1}
-          - {tag: fp-main-1, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: fp-main-2, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: fp-main-3, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: fp-main-4, base: 9861dcd2e005a564e91850af95337e6f33fa2767, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-1, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-2, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-3, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-          - {tag: v126-main-4, base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 49d2962ddf87b15a4d77f29308e6810878271671}
-    uses: ./.github/workflows/perf-gate.yml
-    with: {base: '${{ matrix.base }}', new: '${{ matrix.new }}', tag: '${{ matrix.tag }}', force: true}
-  same:
-    name: same build is skipped
-    needs: guests
-    permissions: {contents: read, actions: read}
-    uses: ./.github/workflows/perf-gate.yml
-    with: {base: 054669d8a73cd07efcde9e98b375bdc6e9f24458, new: 94dec3f77656bd5fb2a26e409dade371153a651a, tag: same}
+        with: {name: guests, path: guests/, if-no-files-found: error}
+  runners:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {actions: read}
+    steps:
+      - env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          set -euo pipefail
+          for p in v126:52946501502 pre:53065111222 fp:53113336789 main:53136824071; do
+            mkdir -p runners/${p%%:*}; gh run download "${p##*:}" -R ModAVD/ModAVDDigitalis -n modavd-digitalis -D dl-${p%%:*}
+            cp dl-${p%%:*}/* runners/${p%%:*}/
+          done
+          tar czf runners.tar.gz runners
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: runners, path: runners.tar.gz, if-no-files-found: error}
+  android:
+    needs: [guests, runners]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions: {contents: read}
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3, 4]}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {path: in, merge-multiple: true}
+      - run: |
+          tar xzf in/runners.tar.gz; mv runners comp
+          lscpu | sed -n 's/^Model name: *//p' | tee android-${{ matrix.n }}.cpu
+          bash bench/gate/android.sh android-${{ matrix.n }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with: {name: 'android-${{ matrix.n }}', path: 'android-*'}
