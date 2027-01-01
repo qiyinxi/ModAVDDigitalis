@@ -1,0 +1,49 @@
+name: Perf gate experiment
+on:
+  push:
+    branches: ['exp/perf-gate']
+permissions: {}
+jobs:
+  guests:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    permissions: {contents: read}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - run: |
+          sudo apt-get -q update >/dev/null; sudo apt-get -q -y install clang lld libsqlite3-dev zlib1g-dev libssl-dev >/dev/null
+          bash bench/gate/build.sh guests
+          ./guests/real 1; ./guests/game 1
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: guests, path: guests/, if-no-files-found: error}
+  runners:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions: {actions: read}
+    steps:
+      - env: {GH_TOKEN: '${{ github.token }}'}
+        run: |
+          set -euo pipefail
+          for p in v126:52970280475 pre:53065111222 fp:53113336789 main:53136824071; do
+            mkdir -p runners/${p%%:*}; gh run download "${p##*:}" -R ModAVD/ModAVDDigitalis -n arm64-host-runner -D dl-${p%%:*}
+            tar xzf dl-${p%%:*}/arm64-host-runner.tar.gz -C runners/${p%%:*} --strip-components=1
+            (cd runners/${p%%:*} && sha256sum --quiet -c SHA256SUMS && sha256sum lib64/libberberis_arm64.so)
+          done
+          tar czf runners.tar.gz runners
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with: {name: runners, path: runners.tar.gz, if-no-files-found: error}
+  probe:
+    needs: [guests, runners]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions: {contents: read}
+    strategy: {fail-fast: false, matrix: {n: [1, 2, 3]}}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with: {persist-credentials: false}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with: {path: in, merge-multiple: true}
+      - run: |
+          tar xzf in/runners.tar.gz; chmod +x in/*
+          bash bench/gate/probe.sh runners/v126 in
