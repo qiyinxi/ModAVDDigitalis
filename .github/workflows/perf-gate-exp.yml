@@ -1,7 +1,7 @@
-name: Perf gate experiment
+name: Perf gate count experiment
 on:
   push:
-    branches: ['exp/perf-gate']
+    branches: ['exp/perf-gate-count']
 permissions: {}
 jobs:
   guests:
@@ -33,12 +33,21 @@ jobs:
           tar czf runners.tar.gz runners
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with: {name: runners, path: runners.tar.gz, if-no-files-found: error}
-  probe:
+  count:
+    name: count ${{ matrix.n }} thread=${{ matrix.thread }}
     needs: [guests, runners]
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 60
     permissions: {contents: read}
-    strategy: {fail-fast: false, matrix: {n: [1, 2]}}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {n: 1, thread: 0, repeat: 2}
+          - {n: 2, thread: 0, repeat: 1}
+          - {n: 3, thread: 0, repeat: 1}
+          - {n: 4, thread: 1, repeat: 2}
+          - {n: 5, thread: 1, repeat: 1}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with: {persist-credentials: false}
@@ -46,48 +55,10 @@ jobs:
         with: {path: in, merge-multiple: true}
       - run: |
           tar xzf in/runners.tar.gz; chmod +x in/*
-          bash bench/gate/probe.sh runners/v126 in
-  measure:
-    name: ${{ matrix.groups }} ${{ matrix.n }}
-    needs: [guests, runners]
-    runs-on: ubuntu-24.04
-    timeout-minutes: 40
-    permissions: {contents: read}
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - {groups: 'game,cpu', rounds: 25, n: 1}
-          - {groups: 'game,cpu', rounds: 25, n: 2}
-          - {groups: 'game,cpu', rounds: 25, n: 3}
-          - {groups: 'game,cpu', rounds: 25, n: 4}
-          - {groups: 'game,cpu', rounds: 25, n: 5}
-          - {groups: 'game,cpu', rounds: 25, n: 6}
-          - {groups: 'game,cpu', rounds: 25, n: 7}
-          - {groups: 'game,cpu', rounds: 25, n: 8}
-          - {groups: 'real,cold', rounds: 25, n: 1}
-          - {groups: 'real,cold', rounds: 25, n: 2}
-          - {groups: 'real,cold', rounds: 25, n: 3}
-          - {groups: 'real,cold', rounds: 25, n: 4}
-          - {groups: 'real,cold', rounds: 25, n: 5}
-          - {groups: 'mc,frame', rounds: 10, n: 1}
-          - {groups: 'mc,frame', rounds: 10, n: 2}
-          - {groups: 'mc,frame', rounds: 10, n: 3}
-          - {groups: 'mc,frame', rounds: 10, n: 4}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with: {persist-credentials: false}
-      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with: {path: in, merge-multiple: true}
-      - id: m
-        run: |
-          tar xzf in/runners.tar.gz; chmod +x in/*
-          for v in v126 pre main; do cp -r runners/$v runners/$v-b; done
-          lscpu | grep 'Model name' | sed 's/.*: *//' | tee cpu.txt
-          name=$(tr ',' '-' <<< '${{ matrix.groups }}')-${{ matrix.n }}; echo "name=$name" >> "$GITHUB_OUTPUT"
-          time python3 -I -B bench/gate/measure.py in "$name.jsonl" $(for v in v126 v126-b pre pre-b fp main main-b; do echo "$v=runners/$v"; done) \
-            --groups '${{ matrix.groups }}' --rounds ${{ matrix.rounds }}
-          cp cpu.txt "$name.cpu"; grep -E '^cpu ' /proc/stat
+          sudo apt-get -q update >/dev/null; sudo apt-get -q -y install valgrind >/dev/null
+          lscpu | grep 'Model name' | sed 's/.*: *//' | tee count-${{ matrix.thread }}-${{ matrix.n }}.cpu
+          time python3 -B bench/gate/count.py in count-${{ matrix.thread }}-${{ matrix.n }}.jsonl $(for v in v126 pre fp main; do echo "$v=runners/$v"; done) \
+            --repeat ${{ matrix.repeat }} --optimizer-thread ${{ matrix.thread }}
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
-        with: {name: 'data-${{ steps.m.outputs.name }}', path: '*-${{ matrix.n }}.*'}
+        with: {name: 'count-${{ matrix.n }}', path: 'count-*'}
